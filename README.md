@@ -10,7 +10,7 @@ the established open-source C++ framework.
 [![ci](https://github.com/rismanmattotorang/openlb-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/rismanmattotorang/openlb-rs/actions/workflows/ci.yml)
 ![licence](https://img.shields.io/badge/licence-GPL--3.0--or--later-blue)
 ![rust](https://img.shields.io/badge/rust-stable%201.100-orange)
-![phase](https://img.shields.io/badge/phase-3%20of%208%20built-2ea44f)
+![phase](https://img.shields.io/badge/phase-4%20of%208%20built-2ea44f)
 
 [Quick start](#quick-start) · [Evidence](#evidence) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Specification](SPECS.md) · [Paper](paper/openlb-rs.pdf)
 
@@ -37,10 +37,10 @@ AI makes this urgent. Agents can now write numerical code and run simulations by
 | **Verifiable** | 44 complete flow set-ups in 2-D and 3-D match OpenLB bitwise, step by step, down to the force on a curved body. |
 | **Fast** | 1.03 to 1.29 times the speed of OpenLB's own SIMD build on one CPU core at 64³ and 128³ cells, measured side by side ([how](docs/benchmarks.md)). |
 | **Reproducible** | Change the number of threads or blocks, or stop and resume: the result has the same bits. |
-| **Safe** | `unsafe` code lives in two small crates of 20, every block with its reason. Kernels cannot branch on data. Physical units are types. |
+| **Safe** | `unsafe` code lives in two small crates of 24, every block with its reason. Kernels cannot branch on data. Physical units are types. |
 | **Ready for agents** | An agent can plan, check, run and judge a simulation through ten tools, within a budget and with a log of every call. For changes to the code, one command, `cargo xtask gate`, decides whether they are correct. |
 
-This method has already paid off. A test in exact arithmetic showed that OpenLB's own TRT collision with body force applies the wrong force: a standard channel flow comes out 18 % too slow. openlb-rs ships a corrected operator and keeps the original for comparison ([finding F11](SPECS.md#31-findings-from-the-implementation)).
+This method has already paid off. It found three mistakes in OpenLB: its TRT collision with body force makes a standard channel flow 18 % too slow, its TRT collision for heat diffuses at the wrong rate, and its walls of fixed temperature are wrong at some 3-D edges. openlb-rs ships corrected operators and keeps the originals for comparison ([findings F11, F26 and F27](SPECS.md#31-findings-from-the-implementation)).
 
 ## Quick start
 
@@ -90,6 +90,15 @@ Optional extras: `curved = true` places the wall of a round obstacle where the s
 
 More in [`cases/`](cases): channels with exact solutions, a cylinder with drag, lift and vortex shedding, a backward-facing step, a 3-D cavity, and flow around a sphere with a turbulence model.
 
+### Blood, creams, heat and scans
+
+- `[rheology]` gives the fluid a viscosity law: Carreau–Yasuda, Casson, power law or Herschel–Bulkley. `olb fit curve.csv` turns a rheometer curve into that section.
+- `[heat]` adds temperature, walls that are kept warm or cold, and buoyancy.
+- `[vessel]` makes a pipe, an STL body or a labelled NIfTI scan the space in which the fluid flows.
+- `series = true` writes a time series in the Zarr format, which Python reads directly.
+
+Examples: [blood between plates](cases/blood_channel2d.toml), [cream in a filling pipe](cases/cream_pipe3d.toml), [a heated cavity](cases/natural_convection2d.toml). As a library, openlb-rs also offers indices of the wall shear stress, pulsating flow, and permeation through a brick-and-mortar model of the skin.
+
 ### Studio, terminal and agents
 
 ```bash
@@ -122,6 +131,12 @@ Every line below comes from a command you can run.
 | Cylinder at Re = 20 | drag 1.6 % and lift 4 % from the reference on 10 cells per diameter; drag 0.7 % on 20 | `olb run cases/cylinder2d.toml` |
 | Vortex shedding at Re = 100 | Strouhal number 0.301 (reference 0.302), largest drag 2 % high, largest lift 5 % low | `olb run cases/cylinder2d_unsteady.toml` |
 | Flow behind a step at Re = 200 | reattaches 4.83 step heights behind it (reference 5.0) | `olb run cases/bstep2d.toml` |
+| Rheology and heat transport equal OpenLB | 30 recorded files; bitwise, except where the system's power function differs | `cargo test -p olb-dynamics -p olb-couplings` |
+| Blood between plates | 0.2 % from the exact Casson profile on 40 cells | `olb run cases/blood_channel2d.toml` |
+| Cream in a pipe, with its rigid plug | 1.0 % from the exact Herschel–Bulkley profile on 40 cells | `olb run cases/cream_pipe3d.toml` |
+| Heated cavity at Ra = 10⁴ | velocities and Nusselt number within 0.8 % of published values | `olb run cases/natural_convection2d.toml` |
+| Lag time of a membrane | second order; 0.15 % from the exact value on 32 cells | `cargo test -p olb-cosmo` |
+| Processes do not matter | bitwise, on 1 to 4 processes | threads: `olb-couplings`; MPI: CI job `mpi` |
 | Speed on one core | 1.03 to 1.29 times OpenLB SIMD | `cargo xtask bench P1 0 64 128` |
 | Threads, blocks and restart do not matter | bitwise | `cargo test -p olb-case` |
 | A run through the server equals a direct one | bitwise | `cargo test -p olb-serve` |
@@ -134,7 +149,7 @@ Every line below comes from a command you can run.
 
 <p align="center"><sub>Lid-driven cavity at Re = 100, <code>olb run cases/cavity2d.toml</code>. Points: Ghia, Ghia and Shin (1982).</sub></p>
 
-**What we do not claim.** The speed was compared on one processor, one core and one collision model, with the fast kernels, which round differently from OpenLB. The exact kernels, which are the default and carry the bitwise guarantee, reached 0.98 to 1.17 times OpenLB SIMD. There is no GPU or MPI support yet. Results are for research use, not for clinical decisions.
+**What we do not claim.** The speed was compared on one processor, one core and one collision model, with the fast kernels, which round differently from OpenLB. The exact kernels, which are the default and carry the bitwise guarantee, reached 0.98 to 1.17 times OpenLB SIMD. There is no GPU support yet. MPI works in the library; `olb run` uses one process. On voxelised curved walls the wall shear stress is right on average and up to a third off at single points. Results are for research use, not for clinical decisions.
 
 ## How it works
 
@@ -174,8 +189,8 @@ The full gate and the benchmark need OpenLB and GCC; [here is how to fetch it](t
 | 1 Skeleton | solver, boundaries, cases, command line, restart | built |
 | 2 Kernels | code generation, SIMD, curved walls, lift and drag | built |
 | 3 Control plane | server, agent interface, Studio, terminal view, GPU shader generation | built |
-| **4 Production core** | blood and cream rheology, heat and diffusion, medical geometry, MPI | **next** |
-| 5 Intelligence | differentiable simulation, guarded AI field models, optimisation | planned |
+| 4 Production core | blood and cream rheology, heat and diffusion, medical geometry, MPI | built |
+| **5 Intelligence** | differentiable simulation, guarded AI field models, optimisation | **next** |
 | 6 Breadth | multiphase, particles, structures, refinement | planned |
 | 7 and 8 | large clusters, research | planned |
 | GPU track | WebGPU and CUDA backends, on their own schedule | waits for hardware |

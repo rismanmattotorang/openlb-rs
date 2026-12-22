@@ -19,6 +19,7 @@ cargo xtask <command>
   check-layers              enforce the crate layer rule and the unsafe policy
   proofs                    run proofs/verify_propositions.py
   bench P1 [[steps] N...]   cavity3d D3Q19 BGK, openlb-rs next to OpenLB SISD and SIMD
+  bench P2 [[steps] N...]   the same box on 1, 2 and 4 MPI processes, next to OpenLB SIMD
   gate [--quick]            every check that must pass before a commit
 ";
 
@@ -33,6 +34,7 @@ fn main() -> ExitCode {
         ["check-layers"] => layers::check(),
         ["proofs"] => sh::proofs(),
         ["bench", "P1", rest @ ..] => bench::p1(rest),
+        ["bench", "P2", rest @ ..] => bench::p2(rest),
         ["gate"] => gate::run_all(false),
         ["gate", "--quick"] => gate::run_all(true),
         [] | ["help" | "--help" | "-h"] => {

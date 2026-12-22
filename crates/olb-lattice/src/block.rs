@@ -3,15 +3,12 @@
 
 use crate::layout::Layout;
 use crate::statistics::SKIP;
-use crate::{CellDynamics, Neighbourhood, Order, PostStreamOperator, Statistics};
+use crate::{CellDynamics, Neighbourhood, Order, PostStreamOperator};
 use olb_cell::{LocalCell, Params};
 use olb_core::Float;
-use olb_descriptor::{Descriptor, NavierStokes};
-use olb_dynamics::{Bulk, Collision};
+use olb_descriptor::Descriptor;
 use olb_field::CyclicColumn;
-use olb_kernels::Kernels;
-use olb_platform_simd::{Backend, MAX_Q, Rows, SimdFloat};
-use std::marker::PhantomData;
+use olb_platform_simd::{Backend, BulkKernel, MAX_Q, Rows};
 use std::sync::Arc;
 
 pub(crate) const NONE: u16 = 0;
@@ -25,37 +22,6 @@ pub(crate) const CUSTOM: u16 = 3;
 const STAGGER: usize = 3 * 64;
 
 pub(crate) type Table<R, D> = Vec<Arc<dyn CellDynamics<R, D>>>;
-
-/// The bulk collision behind one virtual call per row of cells. Everything else in the
-/// lattice is compiled once per scalar type and velocity set, not once per collision model.
-pub(crate) trait BulkKernel<R: Float, D: Descriptor>: Send + Sync {
-    fn needs_average_rho(&self) -> bool;
-    fn collide(&self, backend: Backend, rows: Rows<'_, '_, R>, params: &Params<R>);
-    fn rho_u(&self, cell: &LocalCell<R, D>) -> (R, [R; 3]);
-    fn stress(&self, cell: &LocalCell<R, D>) -> [R; 6];
-}
-
-pub(crate) struct Kernel<K>(pub PhantomData<K>);
-
-impl<R, D, K> BulkKernel<R, D> for Kernel<K>
-where
-    R: SimdFloat,
-    D: NavierStokes,
-    K: Collision<R> + Kernels<D>,
-{
-    fn needs_average_rho(&self) -> bool {
-        K::AVERAGE_RHO
-    }
-    fn collide(&self, backend: Backend, rows: Rows<'_, '_, R>, params: &Params<R>) {
-        R::collide::<K, D>(backend, rows, params);
-    }
-    fn rho_u(&self, cell: &LocalCell<R, D>) -> (R, [R; 3]) {
-        K::rho_u::<D, _, _>(Bulk, cell)
-    }
-    fn stress(&self, cell: &LocalCell<R, D>) -> [R; 6] {
-        K::stress::<D, _, _>(Bulk, cell)
-    }
-}
 
 /// An operator and the cells it runs on, in memory order.
 pub(crate) struct Placed<R: Float, D: Descriptor> {
@@ -71,6 +37,8 @@ pub(crate) struct Block<R: Float, D: Descriptor> {
     pub density: Vec<R>,
     pub velocity: Vec<[R; 3]>,
     pub force: [Vec<R>; 3],
+    /// Relaxation frequency of every cell, for models that change it.
+    pub omega: Vec<R>,
     pub operators: Vec<Placed<R, D>>,
     /// Consecutive bulk cells as (first memory index, length, first core index).
     runs: Vec<(usize, usize, usize)>,
@@ -102,7 +70,7 @@ fn bounce_back<R: Float, D: Descriptor>(
     }
 }
 
-impl<R: Float, D: NavierStokes> Block<R, D> {
+impl<R: Float, D: Descriptor> Block<R, D> {
     pub fn new(layout: Layout) -> Self {
         let n = layout.cells();
         Self {
@@ -115,6 +83,7 @@ impl<R: Float, D: NavierStokes> Block<R, D> {
             density: Vec::new(),
             velocity: Vec::new(),
             force: [const { Vec::new() }; 3],
+            omega: Vec::new(),
             operators: Vec::new(),
             runs: Vec::new(),
             walls: Vec::new(),
@@ -122,6 +91,21 @@ impl<R: Float, D: NavierStokes> Block<R, D> {
             rho: Vec::new(),
             u_sqr: Vec::new(),
         }
+    }
+
+    /// A block of another process: its place and its operators are known, its cells are not.
+    pub fn remote(layout: Layout) -> Self {
+        let mut block = Self::new(Layout {
+            padded: [0; 3],
+            ..layout
+        });
+        block.layout = layout;
+        block
+    }
+
+    /// Does this process hold the cells?
+    pub fn is_local(&self) -> bool {
+        !self.kind.is_empty()
     }
 
     /// Group the core cells by the code path that collides them.
@@ -224,6 +208,8 @@ impl<R: Float, D: NavierStokes> Block<R, D> {
                     force: std::array::from_fn(|d| {
                         self.force[d].get(cell..cell + n).unwrap_or(&[])
                     }),
+                    velocity: self.velocity.get(cell..cell + n).unwrap_or(&[]),
+                    omega: self.omega.get_mut(cell..cell + n).unwrap_or_default(),
                     statistic,
                 };
                 bulk.collide(backend, rows, params);
@@ -288,10 +274,6 @@ impl<R: Float, D: NavierStokes> Block<R, D> {
         }
         self.operators = operators;
     }
-
-    pub fn statistics(&self) -> Statistics {
-        Statistics::sequential(&self.rho, &self.u_sqr)
-    }
 }
 
 struct View<'a, R: Float, D: Descriptor> {
@@ -308,7 +290,7 @@ impl<R: Float, D: Descriptor> View<'_, R, D> {
     }
 }
 
-impl<R: Float, D: NavierStokes> Neighbourhood<R, D> for View<'_, R, D> {
+impl<R: Float, D: Descriptor> Neighbourhood<R, D> for View<'_, R, D> {
     fn cell(&self, offset: [i32; 3]) -> LocalCell<R, D> {
         self.block.local(self.at(offset))
     }

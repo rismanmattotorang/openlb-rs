@@ -15,8 +15,8 @@ workspace = true
 olb-core = { path = "../olb-core" }
 olb-descriptor = { path = "../olb-descriptor" }
 olb-cell = { path = "../olb-cell" }
+olb-dynamics = { path = "../olb-dynamics" }
 olb-kernels = { path = "../olb-kernels" }
 
 [dev-dependencies]
-olb-dynamics = { path = "../olb-dynamics" }
 olb-testkit = { path = "../olb-testkit" }

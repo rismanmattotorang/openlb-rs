@@ -1,0 +1,43 @@
+# Buoyant flow in a square cavity with a hot and a cold side wall, Ra = 1e4, Pr = 0.71.
+# Upstream example: examples/thermal/squareCavity2d
+#
+# Reference: G. de Vahl Davis, Int. J. Numer. Methods Fluids 3 (1983), 249-264.
+name = "natural_convection2d"
+description = "Natural convection in a square cavity at Ra = 1e4"
+lattice = "D2Q9"
+reference = "natural_convection"
+
+[physics]
+length = 0.1             # edge of the cavity, m
+velocity = 0.0042        # about the largest velocity, m/s
+viscosity = 1.5111e-5    # air, m²/s
+density = 1.19
+
+[heat]
+diffusivity = 2.12830985915493e-5   # Pr = 0.71
+initial = 280.15
+expansion = 3.41e-3
+gravity = [0.0, -9.81, 0.0]
+collision = "trt"
+
+[[heat.wall]]
+face = "x-"
+temperature = 280.198070062       # difference 0.0961 K: Ra = 1e4
+
+[[heat.wall]]
+face = "x+"
+temperature = 280.101929938
+
+[numerics]
+resolution = 64
+lattice_velocity = 0.02
+collision = "trt"
+
+[domain]
+size = [0.1, 0.1]
+walls = "local"
+
+[run]
+max_time = 1000.0
+interval = 10.0
+residual = 1e-7

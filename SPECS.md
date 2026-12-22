@@ -150,6 +150,12 @@ The following were found in Phase 2.
 | F23 | TRT with the interpolated inflow diverged for the backward-facing step (`τ` = 0.53) and for the cylinder at Re = 100 (`τ` = 0.52); with the local (regularised) inflow both are stable. Upstream's step example uses the local one | both cases use the local one | `cases/` |
 | F24 | Phase 1 spread a parabolic inflow over the whole face, also where an obstacle covers a part of it | the profile spans the open part; the reattachment length went from 4.45 to 4.83 step heights (reference 5.0) | `olb-case` |
 | F25 | The speed of a row depends on the order of its memory accesses. Handling the end of the row first cost nothing in one measurement and a quarter of the speed in the next, when other programs used the memory; OpenLB was hardly affected | registers are visited in ascending order; a benchmark is repeated at another time before it is believed | `olb-platform-simd` |
+| F26 | Upstream's fixed-temperature wall completes the wrong populations at the edges along y whose two components differ: `constructConcreteDynamicsForNormalSpecial` exchanges them. The edges stay wrong for ever, by 0.4 % in a box at one temperature | corrected; `Order::Upstream` repeats it for the comparison | `olb-couplings`: `tests/golden.rs` |
+| F27 | Upstream's TRT for advection–diffusion relaxes the flux with the rate that belongs to the magic parameter. The diffusivity is then not the one asked for: nine times too large at `τ` = 0.67 | `Transport::Trt` exchanges the rates; `Transport::UpstreamTrt` reproduces upstream | same |
+| F28 | In the plug of a yield-stress fluid the viscosity has no bound. With relaxation times up to 20 the plug of a Casson fluid oscillated and never settled | cases bound the relaxation time by 5, which also gave the smaller error | `olb-case`: `tests/fluids.rs` |
+| F29 | On the steps of a voxelised pipe the wall shear stress is right on average (4.5 % low on 10 cells per radius) and up to 28 % off at single points | stated where the function is documented; maps of the wall shear stress need curved walls | `olb-bio`: `tests/pulse.rs` |
+| F30 | An independent review of Phase 4 found 16 defects, none in the ported formulas. The worst: a heat case in a fluid at rest "converged" before any heat had moved, because the residual saw only the kinetic energy; the bounds of F28 replaced a fluid by another one without a word; bricks of the skin model were a cell too thin | the residual is the larger change of energy and temperature; the check refuses or names a viscosity law that leaves the bounds at the shear rates of the case, and the report gives the share of cells held there; h cells make a brick |
+| F31 | Functions that read one cell answered for cells of other processes as if these were at rest, so a checkpoint or a force of a distributed lattice would have been wrong without a sign | `rho_u`, `stress` and the force panic there, `save` returns an error; the gathering functions work on any distribution |
 
 The paper still describes the design of v1.0. Where the two differ, this section is right; F3 to F6 qualify the statements of Theorems 7 and 8 there.
 
@@ -173,7 +179,7 @@ A crate may depend only on crates in its own layer or below. `cargo xtask check-
 
 ### 4.2 Workspace
 
-Implemented in Phases 0 to 3: `olb-core`, `olb-descriptor`, `olb-cell`, `olb-vmem`, `olb-codegen`, `olb-kernels`, `olb-platform-simd`, `olb-field`, `olb-dynamics`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`, `olb-serve`, `olb-agent`, `olb-tui`, plus `olb-testkit` (golden files and random numbers for tests; a dev-dependency only). The rest is planned.
+Implemented in Phases 0 to 4: `olb-core`, `olb-descriptor`, `olb-cell`, `olb-vmem`, `olb-codegen`, `olb-kernels`, `olb-platform-simd`, `olb-field`, `olb-dynamics`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`, `olb-serve`, `olb-agent`, `olb-tui`, `olb-comm`, `olb-couplings`, `olb-bio`, `olb-cosmo`, plus `olb-testkit` (golden files and random numbers for tests; a dev-dependency only). The rest is planned.
 
 ```
 openlb-rs/
@@ -192,13 +198,13 @@ openlb-rs/
 │  ├─ olb-platform-cuda  UNSAFE: CUDA C emitter, NVRTC           (cudarc)
 │  ├─ olb-platform-ffi   UNSAFE: OpenLB C++ kernels (HIP, SYCL) and oracle shims
 │  ├─ olb-lattice        BlockLattice, SuperLattice, step DAG, executor
-│  ├─ olb-comm           Communicator trait: shared memory, MPI (rsmpi)
+│  ├─ olb-comm           Communicator trait: one process, threads, MPI (feature `mpi`, rsmpi)
 │  ├─ olb-geometry       indicators, STL, voxel masks, cuboid decomposition, load balancer
 │  ├─ olb-boundary       boundary operators
-│  ├─ olb-couplings      thermal, multiphase, reaction, electrochemical couplings
+│  ├─ olb-couplings      buoyancy; planned: multiphase, reaction, electrochemistry
 │  ├─ olb-particles      sub-grid and resolved particles
 │  ├─ olb-functors       field expressions, error norms, statistics
-│  ├─ olb-io             VTI/PVD (vtkio), Zarr (zarrs), HDF5, checkpoints, XML/TOML/JSON
+│  ├─ olb-io             VTI, Zarr v3, NIfTI, checkpoints; planned: HDF5
 │  ├─ olb-case           typed case model and builder, pre-flight validation
 │  ├─ olb-ad, olb-opt    differentiation and optimisation
 │  ├─ olb-ml             FieldModel trait, guard, backends (smiley, ort)
@@ -416,7 +422,7 @@ One process owns the runs; `olb serve` starts it. Frontends are stateless client
 | `GET /api/events` (WebSocket) | a message whenever a run makes progress |
 
 - **Same numbers.** A run started here has the bits of `olb run`: the time loop only shows its state to an `Observer`. The copy for the pictures is thinned out to a fixed number of cells.
-- **Limits.** Memory (including the history of a force), cell updates, time and queue length are set by whoever starts the server. At most two checks compute at a time. A case file can lower them and not raise them.
+- **Limits.** Memory (including the history of a force), cell updates, size of the written files, time and queue length are set by whoever starts the server. At most two checks compute at a time. A case file can lower them and not raise them.
 - **Reach.** The server listens on 127.0.0.1 and has no accounts, so remote use goes through an SSH tunnel. It refuses requests whose `Host` is not local, whose `Origin` is another server, local or not, or that a browser marks as caused by another site (`Sec-Fetch-Site`); otherwise any web page open on the same machine could start runs.
 - **Persistence.** Each run has a directory with its case, state and results. After a restart, finished runs are listed again and can be continued. Several servers may share a directory; each lists the runs that were there when it started. The pictures of the last four runs stay in memory.
 
@@ -498,6 +504,7 @@ Each pack ships cases, parameter libraries, functors and report templates; it ad
 | serde_json | 1.0 | MIT/Apache-2.0 | control plane and agent messages |
 | ratatui | 0.30 | MIT | terminal frontend (`olb-tui`) |
 | naga | 31.0 | MIT/Apache-2.0 | validates shaders; tests of `olb-codegen` only |
+| mpi (rsmpi) | 0.8 | MIT/Apache-2.0 | MPI (`olb-comm`), only with the feature `mpi` |
 | rustix | 1.1 | Apache-2.0 WITH LLVM-exception, Apache-2.0 or MIT | memory mapping (`olb-vmem`); processor time in the benchmark |
 
 Studio (`apps/studio`, built with npm, no part of the Rust build): react 19.3 (MIT), @nivo/line 0.99 (MIT); to build it, vite 8.4 (MIT), @vitejs/plugin-react 6.4 (MIT) and typescript 7.1 (Apache-2.0).
@@ -516,9 +523,9 @@ Versions observed on 2026-12-20. "Vendored" means a shallow clone exists in `ven
 | Ring buffer | vmcircbuffer | 0.0.16 | Apache-2.0 | reference for `olb-vmem` | ✓ |
 | Optimiser | egg | 0.11 | MIT | not adopted (F19) | ✓ |
 | Arrays | hybrid-array, typenum | 0.4, 1.20 | MIT/Apache-2.0 | only if `Pops<R>` proves insufficient | |
-| Geometry | parry3d, stl_io | 0.31, 0.11 | Apache-2.0, MIT | mesh queries, STL | |
-| Medical imaging | dicom-rs, nifti-rs | 0.10, 0.18 | MIT/Apache-2.0 | mask import | |
-| I/O | vtkio, zarrs, hdf5-metno, arrow | 0.6, 0.23, 0.15, 60 | permissive | fields, datasets, events | zarrs ✓ |
+| Geometry | parry3d, stl_io | 0.31, 0.11 | Apache-2.0, MIT | not adopted: reading STL and an exact inside test take 300 lines | |
+| Medical imaging | dicom-rs, nifti-rs | 0.10, 0.18 | MIT/Apache-2.0 | DICOM import, planned. NIfTI-1 is read and written by `olb-io` | |
+| I/O | vtkio, zarrs, hdf5-metno, arrow | 0.6, 0.23, 0.15, 60 | permissive | not adopted so far: `olb-io` writes VTI and uncompressed Zarr v3 itself | zarrs ✓ |
 | Config | serde, quick-xml, clap, schemars | current | permissive | case files, CLI, schema | |
 | Inference | ort; Smiley Core | 2.0-rc; 0.1 | MIT/Apache-2.0; Apache-2.0 | field and language models | smiley ✓ |
 | ML framework | Burn | 0.22 | MIT/Apache-2.0 | native training, reference | ✓ |
@@ -639,8 +646,8 @@ Phases are ordered by dependency and closed by gates, not by dates. The week est
 | 1 Skeleton | `olb-field`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`; shared-memory blocks | **G1**, below | **implemented** |
 | 2 Kernels | `olb-codegen` (exact, then fast), SIMD, `olb-vmem`, load balancer; Bouzidi walls and force evaluation | **G2**, below | **implemented** |
 | 3 Control plane | `olb-serve`, `olb-agent`, `olb-tui`, Studio; WGSL emitter validated without a GPU | **G3**, below | **implemented** |
-| 4 Production core | generalised Newtonian fluids, advection–diffusion and heat, STL and mask geometry, MPI, first `olb-bio` and `olb-cosmo` cases, Zarr | **G4** H4, H6, B1, B5, C7, C10 pass; P2 on one machine next to OpenLB | next |
-| 5 Intelligence | `olb-ad`, `olb-data`, `olb-ml` with guard, `olb-opt`, Smiley Core language plane | **G5** M1–M5, A2, A4 pass | |
+| 4 Production core | generalised Newtonian fluids, advection–diffusion and heat, STL and mask geometry, MPI, first `olb-bio` and `olb-cosmo` cases, Zarr | **G4**, below | **implemented** |
+| 5 Intelligence | `olb-ad`, `olb-data`, `olb-ml` with guard, `olb-opt`, Smiley Core language plane | **G5** M1–M5, A2, A4 pass | next |
 | 6 Breadth | multiphase, free surface, particles, FSI, refinement, uncertainty; packs complete | **G6** remaining H, B, C cases pass | |
 | 7 Scale | multi-node scaling | **G7** scaling within 5 % of OpenLB; needs a cluster | deferred |
 | 8 Research | StableHLO emitter, Smiley Core field plane | per item | |
@@ -703,7 +710,25 @@ Two of the four instruction sets have run: AVX2 on the reference machine and NEO
 
 **Open.** A1 with a real language model has not been tried. V1 covers planes; an isosurface in the browser needs vtk.js and is not built.
 
-### 13.6 GPU track
+### 13.6 Gate G4
+
+| Criterion | Evidence |
+|---|---|
+| Four viscosity laws on D2Q9, D3Q19 and D3Q27, with and without a force, and three transport models equal OpenLB: T1, and within rounding where the power function of the system differs | `olb-dynamics`: `tests/rheology.rs`; `olb-couplings`: `tests/golden.rs` |
+| Walls of fixed temperature and a coupled heated cavity: T1 in lock-step with OpenLB, 2-D and 3-D | `olb-couplings`: `tests/golden.rs` |
+| H4 Casson and Carreau–Yasuda blood between plates against the integrated profile: L2 error below 2 % on 40 cells, falling with the grid | `olb-case`: `tests/fluids.rs` |
+| H6 a NIfTI mask written, read and used as a vessel: every fluid cell is a voxel and the other way round | same |
+| B1 Herschel–Bulkley cream in a pipe with curved walls against the plug profile: below 2 % | same |
+| C7 heated cavity at Ra = 10⁴, Pr = 0.71: both velocity peaks and the Nusselt number within 1 % of de Vahl Davis | same |
+| B5 lag time of a membrane against `L²/(6D)`, second order | `olb-cosmo` |
+| C2 pulsating flow against Womersley's solution, second order | `olb-bio`: `tests/pulse.rs` |
+| C10 a drifting and decaying wave, second order, three models, 2-D and 3-D | `olb-couplings`: `tests/golden.rs` |
+| Processes do not change the bits | threads: `olb-couplings`: `tests/distributed.rs`; MPI: the job `mpi` in CI, `cargo xtask bench P2` |
+| P2 on one machine next to OpenLB | `docs/benchmarks.md` |
+
+**Open.** `olb run` uses one process; MPI is offered by the library, where checkpoints and forces need a lattice in one process. Heat cannot be combined with openings, obstacles or vessels yet. H1 and H2 (aorta, aneurysm) need their STL files and curved walls with openings on them; they are part of Phase 6, as are DICOM and Windkessel outlets.
+
+### 13.7 GPU track
 
 | Packet | Content | Done when |
 |---|---|---|
@@ -716,7 +741,7 @@ What the CPU code already provides for this track:
 
 - A collision model is written once. `olb-codegen` turns it into any language that `Dialect` knows; a new one is a printer of about ten expressions.
 - Kernels have no data-dependent branches, and populations are cyclic columns with one offset each. Streaming on a device is therefore a change of `Q` integers in the uniform block.
-- `SuperLattice` is not generic over the collision model and calls it once per row (F14), so the seam is one private trait.
+- `SuperLattice` is not generic over the collision model and calls it once per row (F14). The seam is one public trait, `BulkKernel`: a device backend implements it, or a user a model of their own.
 - Boundary operators declare what they read, which is what a device needs for its halo exchange.
 - Frontends see the solver only through the control plane.
 

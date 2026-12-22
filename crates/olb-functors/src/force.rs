@@ -52,7 +52,15 @@ impl MomentumExchange {
 
     /// Force on the body in lattice units, per unit of depth in two dimensions. Evaluate it
     /// after a completed step.
+    ///
+    /// # Panics
+    /// If the lattice is spread over several processes: each of them sees a part of the body.
     pub fn force<R: Float, D: NavierStokes>(&self, lattice: &SuperLattice<R, D>) -> [f64; 3] {
+        let size = lattice.communicator().size();
+        assert!(
+            size == 1,
+            "the force on a body needs the whole lattice, not one of {size} parts"
+        );
         let f = |r, i| lattice.population(r, i).map_or(0.0, Float::to_f64);
         let mut total = [0.0; 3];
         for (solid, links) in &self.cells {

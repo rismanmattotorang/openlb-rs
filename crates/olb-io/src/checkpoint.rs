@@ -2,12 +2,12 @@
 //! Checkpoints. The file stores populations in global cell order, so a run may continue on
 //! another block decomposition.
 //!
-//! Layout, little endian: magic, scalar width, D, Q, three sizes, step, average density,
+//! Layout, little endian: magic, scalar width, D, values per cell, three sizes, step, average density,
 //! average energy, maximum velocity, contributing cells, the two words of [`Context`],
-//! populations, FNV-1a checksum.
+//! populations with the relaxation frequency if the model changes it, FNV-1a checksum.
 
 use olb_core::Float;
-use olb_descriptor::NavierStokes;
+use olb_descriptor::Descriptor;
 use olb_lattice::{Statistics, SuperLattice};
 use std::io::{self, Read, Write};
 
@@ -33,6 +33,9 @@ pub enum CheckpointError {
     /// The file was written by a run with another set-up.
     #[error("the checkpoint belongs to a run with other physics, numerics, geometry or interval")]
     Setup,
+    /// One process cannot write the cells of the others.
+    #[error("a lattice that is spread over processes cannot be saved yet")]
+    Distributed,
     /// The content was damaged.
     #[error("checksum mismatch: the checkpoint is damaged")]
     Checksum,
@@ -49,8 +52,13 @@ pub struct Context {
 
 /// FNV-1a hash, for [`Context::fingerprint`].
 pub fn fingerprint(text: &str) -> u64 {
+    fingerprint_bytes(text.as_bytes())
+}
+
+/// The same for bytes.
+pub fn fingerprint_bytes(bytes: &[u8]) -> u64 {
     let mut sum = Fnv(SEED);
-    sum.add(text.as_bytes());
+    sum.add(bytes);
     sum.0
 }
 
@@ -66,11 +74,17 @@ impl Fnv {
 
 const SEED: u64 = 0xcbf2_9ce4_8422_2325;
 
-fn header<R: Float, D: NavierStokes>(size: [usize; 3]) -> [u64; 6] {
+/// Numbers per cell.
+fn width<R: Float, D: Descriptor>(lattice: &SuperLattice<R, D>) -> usize {
+    D::Q + usize::from(lattice.has_local_omega())
+}
+
+fn header<R: Float, D: Descriptor>(lattice: &SuperLattice<R, D>) -> [u64; 6] {
+    let size = lattice.spec().size;
     [
         R::BYTES as u64,
         D::D as u64,
-        D::Q as u64,
+        width(lattice) as u64,
         size[0] as u64,
         size[1] as u64,
         size[2] as u64,
@@ -79,7 +93,7 @@ fn header<R: Float, D: NavierStokes>(size: [usize; 3]) -> [u64; 6] {
 
 fn describe(h: &[u64]) -> String {
     format!(
-        "f{} D{}Q{} on {}x{}x{} cells",
+        "f{} in {}-D with {} values per cell on {}x{}x{} cells",
         h[0] * 8,
         h[1],
         h[2],
@@ -90,11 +104,14 @@ fn describe(h: &[u64]) -> String {
 }
 
 /// Write the state of a lattice.
-pub fn save<R: Float, D: NavierStokes>(
+pub fn save<R: Float, D: Descriptor>(
     lattice: &SuperLattice<R, D>,
     context: &Context,
     mut w: impl Write,
 ) -> Result<(), CheckpointError> {
+    if lattice.communicator().size() > 1 {
+        return Err(CheckpointError::Distributed);
+    }
     let mut sum = Fnv(SEED);
     let mut put = |bytes: &[u8]| {
         sum.add(bytes);
@@ -102,7 +119,7 @@ pub fn save<R: Float, D: NavierStokes>(
     };
     put(&MAGIC)?;
     let s = lattice.statistics();
-    for v in header::<R, D>(lattice.spec().size) {
+    for v in header(lattice) {
         put(&v.to_le_bytes())?;
     }
     for v in [
@@ -116,7 +133,7 @@ pub fn save<R: Float, D: NavierStokes>(
     ] {
         put(&v.to_le_bytes())?;
     }
-    let mut row = Vec::with_capacity(D::Q * R::BYTES);
+    let mut row = Vec::with_capacity(width(lattice) * R::BYTES);
     for r in lattice.spec().iter() {
         row.clear();
         // Every cell of the grid has a place in the file, whatever the blocks are. Cells in
@@ -125,6 +142,10 @@ pub fn save<R: Float, D: NavierStokes>(
         let pops = pops.unwrap_or_else(|| D::pops(|_| R::zero()));
         for v in pops.as_ref() {
             v.write_le(&mut row);
+        }
+        if lattice.has_local_omega() {
+            let omega = lattice.omega(r).unwrap_or(R::zero());
+            omega.write_le(&mut row);
         }
         put(&row)?;
     }
@@ -135,8 +156,8 @@ pub fn save<R: Float, D: NavierStokes>(
 }
 
 /// Restore the state of a lattice that was set up in the same way. The lattice changes only
-/// if the whole file is valid.
-pub fn load<R: Float, D: NavierStokes>(
+/// if its whole state is valid. Several lattices may follow each other in one stream.
+pub fn load<R: Float, D: Descriptor>(
     lattice: &mut SuperLattice<R, D>,
     fingerprint: u64,
     mut r: impl Read,
@@ -155,14 +176,15 @@ pub fn load<R: Float, D: NavierStokes>(
         sum.add(&b);
         *w = u64::from_le_bytes(b);
     }
-    let expected = header::<R, D>(lattice.spec().size);
+    let expected = header(lattice);
     if words[..6] != expected {
         return Err(CheckpointError::Mismatch {
             expected: describe(&expected),
             found: describe(&words[..6]),
         });
     }
-    let mut data = vec![0u8; lattice.spec().cells() * D::Q * R::BYTES];
+    let width = width(lattice);
+    let mut data = vec![0u8; lattice.spec().cells() * width * R::BYTES];
     r.read_exact(&mut data)?;
     sum.add(&data);
     let mut check = [0u8; 8];
@@ -180,12 +202,15 @@ pub fn load<R: Float, D: NavierStokes>(
     for (cell, bytes) in lattice
         .spec()
         .iter()
-        .zip(data.chunks_exact(D::Q * R::BYTES))
+        .zip(data.chunks_exact(width * R::BYTES))
     {
         // the slices have the right length by construction
         let value = |i| R::read_le(&bytes[i * R::BYTES..(i + 1) * R::BYTES]);
         let pops = D::pops(|i| value(i).unwrap_or(R::zero()));
         lattice.set_populations(cell, &pops);
+        if width > D::Q {
+            lattice.set_omega(cell, value(D::Q).unwrap_or(R::zero()));
+        }
     }
     let statistics = Statistics {
         average_rho: f64::from_bits(words[7]),

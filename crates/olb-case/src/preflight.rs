@@ -6,8 +6,10 @@ use crate::{CaseError, invalid};
 use olb_boundary::{Boundary, Bouzidi, check_boundary};
 use olb_core::UnitConverter;
 use olb_core::units::{Density, Length, Pressure, Velocity, Viscosity};
-use olb_descriptor::{D2Q9, D3Q19, D3Q27, Descriptor};
-use olb_geometry::{CuboidDecomposition, Indicator, Point, Shape, SuperGeometry};
+use olb_descriptor::{D2Q5, D2Q9, D3Q7, D3Q19, D3Q27, Descriptor};
+use olb_geometry::{
+    CuboidDecomposition, Indicator, Mask, Mesh, Point, Shape, SuperGeometry, Surface,
+};
 use olb_lattice::LatticeSpec;
 use std::fmt;
 
@@ -41,6 +43,8 @@ pub struct Preflight {
     pub steps: u64,
     /// Bytes for the populations of one lattice.
     pub population_bytes: usize,
+    /// Bytes that the run writes: image, checkpoint and time series.
+    pub output_bytes: f64,
     /// Reynolds number.
     pub reynolds: f64,
     /// Characteristic velocity in lattice units.
@@ -67,6 +71,11 @@ impl fmt::Display for Preflight {
             "populations        {:.1} MiB",
             self.population_bytes as f64 / 1048576.0
         )?;
+        writeln!(
+            f,
+            "output             {:.1} MiB at most",
+            self.output_bytes / 1048576.0
+        )?;
         writeln!(f, "Reynolds number    {:.4}", self.reynolds)?;
         writeln!(f, "lattice velocity   {:.5}", self.lattice_velocity)?;
         writeln!(f, "Mach number        {:.5}", self.mach)?;
@@ -87,10 +96,62 @@ pub(crate) struct Setup {
     pub converter: UnitConverter,
     pub geometry: SuperGeometry,
     pub lattice: LatticeSpec,
+    pub bodies: Vec<CurvedBody>,
 }
 
+/// A body whose wall lies between the cells.
+pub(crate) struct CurvedBody {
+    name: String,
+    pub material: u16,
+    pub surface: Box<dyn Surface>,
+}
+
+/// The space around a body.
+struct Outside(Box<dyn Surface>);
+
+impl Indicator for Outside {
+    fn contains(&self, p: Point) -> bool {
+        !self.0.contains(p)
+    }
+}
+impl Surface for Outside {
+    fn distance(&self, from: Point, direction: Point) -> Option<Length> {
+        // bisection between a point in the fluid and one in the wall
+        (|p: Point| self.contains(p)).distance(from, direction)
+    }
+}
+
+/// A body that was moved. Coordinates of the body are those of its file.
+struct Moved<T> {
+    body: T,
+    by: [f64; 3],
+}
+
+impl<T> Moved<T> {
+    fn back(&self, p: Point) -> Point {
+        let p = p.si();
+        point(std::array::from_fn(|d| p[d] - self.by[d]))
+    }
+}
+impl Indicator for Moved<Mesh> {
+    fn contains(&self, p: Point) -> bool {
+        self.body.contains(self.back(p))
+    }
+}
+impl Surface for Moved<Mesh> {
+    fn distance(&self, from: Point, direction: Point) -> Option<Length> {
+        self.body.distance(self.back(from), direction)
+    }
+}
+impl Indicator for Moved<(Mask, u16)> {
+    fn contains(&self, p: Point) -> bool {
+        self.body.0.label(self.back(p)) == Some(self.body.1)
+    }
+}
+impl Surface for Moved<(Mask, u16)> {}
+
 /// Does the periodic image of a body reach a cell that the body itself does not cover?
-fn crosses(shape: &Shape, g: &SuperGeometry, axis: usize) -> bool {
+fn crosses(shape: &dyn Surface, g: &SuperGeometry, axis: usize) -> bool {
     let grid = g.grid();
     let period = grid.size()[axis] as i32;
     grid.iter().any(|r| {
@@ -103,8 +164,10 @@ fn crosses(shape: &Shape, g: &SuperGeometry, axis: usize) -> bool {
 }
 
 impl Obstacle {
-    fn shape(&self) -> Shape {
-        match *self {
+    /// The body as a formula; `None` if it comes from a file.
+    fn shape(&self) -> Option<Shape> {
+        Some(match *self {
+            Self::Stl { .. } | Self::Mask { .. } => return None,
             Self::Cuboid { origin, size } => Shape::Cuboid {
                 origin: point(origin),
                 extent: point(size),
@@ -120,7 +183,7 @@ impl Obstacle {
                 to: point(to),
                 radius: Length::new(radius),
             },
-        }
+        })
     }
 }
 
@@ -151,12 +214,48 @@ impl Case {
         }
     }
 
-    /// Surface of an obstacle. The ends of a cylinder that spans a periodic axis are no
-    /// surface: they move out of the way.
-    pub(crate) fn shape(&self, obstacle: usize, dx: f64) -> Shape {
-        let shape = self.obstacle[obstacle].shape();
-        let Shape::Cylinder { from, to, radius } = shape else {
-            return shape;
+    fn file(&self, name: &str) -> Result<&[u8], CaseError> {
+        match self.files.0.get(name) {
+            Some(bytes) => Ok(bytes),
+            None => invalid(format!(
+                "the case needs the file {name}; only a case that is itself a file can name others"
+            )),
+        }
+    }
+
+    /// Surface of an obstacle or a vessel. The ends of a cylinder that spans a periodic axis
+    /// are no surface: they move out of the way.
+    fn body(&self, o: &Obstacle, dx: f64) -> Result<Box<dyn Surface>, CaseError> {
+        match o {
+            Obstacle::Stl {
+                file, unit, offset, ..
+            } => {
+                let body = Mesh::from_stl(self.file(file)?, Length::new(*unit));
+                let body = body.map_err(|e| CaseError::Invalid(format!("{file}: {e}")))?;
+                return Ok(Box::new(Moved { body, by: *offset }));
+            }
+            Obstacle::Mask {
+                file,
+                label,
+                offset,
+            } => {
+                let mask = olb_io::read_nifti(self.file(file)?);
+                let mask = mask.map_err(|e| CaseError::Invalid(format!("{file}: {e}")))?;
+                // the origin of a mask is the centre of its first voxel
+                let half = mask.spacing.si().map(|h| 0.5 * h);
+                return Ok(Box::new(Moved {
+                    by: std::array::from_fn(|d| offset[d] + half[d]),
+                    body: (mask, *label),
+                }));
+            }
+            _ => {}
+        }
+        let shape = o.shape();
+        let Some(Shape::Cylinder { from, to, radius }) = shape else {
+            return match shape {
+                Some(s) => Ok(Box::new(s)),
+                None => invalid("this shape needs a file"),
+            };
         };
         let (mut a, mut b) = (from.si(), to.si());
         for d in 0..self.dim() {
@@ -167,28 +266,57 @@ impl Case {
                 (a[d], b[d]) = (low - end, high + end);
             }
         }
-        Shape::Cylinder {
+        Ok(Box::new(Shape::Cylinder {
             from: point(a),
             to: point(b),
             radius,
+        }))
+    }
+
+    /// Solid bodies with a wall of their own, with their material: the obstacles that are
+    /// not part of the ordinary walls, and the space around the vessel.
+    pub(crate) fn curved_bodies(&self, dx: f64) -> Result<Vec<CurvedBody>, CaseError> {
+        let mut out = Vec::new();
+        for (k, o) in self.obstacle.iter().enumerate().filter(|(_, o)| o.curved()) {
+            out.push(CurvedBody {
+                name: format!("obstacle {k}"),
+                material: self.material_of(k),
+                surface: self.body(o, dx)?,
+            });
+        }
+        if let Some(v) = self.vessel.as_ref().filter(|v| v.curved()) {
+            out.push(CurvedBody {
+                name: "vessel".into(),
+                material: self.vessel_material(),
+                surface: Box::new(Outside(self.body(v, dx)?)),
+            });
+        }
+        Ok(out)
+    }
+
+    fn vessel_material(&self) -> u16 {
+        match &self.vessel {
+            Some(v) if v.curved() => {
+                FIRST_OPENING + (self.opening.len() + self.obstacle.len()) as u16
+            }
+            _ => WALL,
         }
     }
 
     /// What the user should know about the walls of the obstacles.
-    fn wall_warnings(&self, g: &SuperGeometry) -> Vec<String> {
+    fn wall_warnings(&self, g: &SuperGeometry, bodies: &[CurvedBody]) -> Vec<String> {
         use crate::model::Lattice as L;
         let mut warnings = Vec::new();
-        let dx = g.grid().dx().si();
-        for k in (0..self.obstacle.len()).filter(|&k| self.obstacle[k].curved()) {
-            let (material, shape) = (self.material_of(k), self.shape(k, dx));
+        for b in bodies {
+            let (name, material, shape) = (&b.name, b.material, &*b.surface);
             let f = match self.lattice {
-                L::D2Q9 => Bouzidi::<f64>::new::<D2Q9>(g, material, FLUID, &shape).1,
-                L::D3Q19 => Bouzidi::<f64>::new::<D3Q19>(g, material, FLUID, &shape).1,
-                L::D3Q27 => Bouzidi::<f64>::new::<D3Q27>(g, material, FLUID, &shape).1,
+                L::D2Q9 => Bouzidi::<f64>::new::<D2Q9>(g, material, FLUID, shape).1,
+                L::D3Q19 => Bouzidi::<f64>::new::<D3Q19>(g, material, FLUID, shape).1,
+                L::D3Q27 => Bouzidi::<f64>::new::<D3Q27>(g, material, FLUID, shape).1,
             };
             if f.missed + f.enclosed > 0 {
                 warnings.push(format!(
-                    "obstacle {k}: {} of {} links to its surface use half-way bounce-back, because a wall or another body is too close",
+                    "{name}: {} of {} links to its surface use half-way bounce-back, because a wall or another body is too close",
                     f.missed + f.enclosed,
                     f.links
                 ));
@@ -286,6 +414,25 @@ impl Case {
                 300.0 * u * u
             ));
         }
+        warnings.extend(self.rheology_warning(c));
+        if self.rheology.is_some() && !self.opening.is_empty() {
+            warnings.push(
+                "rheology: cells on an opening use the constant physics.viscosity".to_string(),
+            );
+        }
+        if let Some(h) = &self.heat {
+            let inv_cs2 = if self.dim() == 2 {
+                D2Q5::inv_cs2::<f64>()
+            } else {
+                D3Q7::inv_cs2::<f64>()
+            };
+            let tau = h.relaxation_time(c, inv_cs2);
+            if !(0.51..2.0).contains(&tau) {
+                warnings.push(format!(
+                    "heat: the relaxation time {tau:.4} of the temperature is outside 0.51 to 2; expect oscillations or inaccurate walls"
+                ));
+            }
+        }
         let domain = self.domain_size(s);
         let asked = &self.domain.size;
         if (asked.iter().zip(&domain)).any(|(a, d)| (a - d).abs() > 1e-6 * a) {
@@ -294,7 +441,7 @@ impl Case {
                 &domain[..asked.len()]
             ));
         }
-        warnings.extend(self.wall_warnings(&s.geometry));
+        warnings.extend(self.wall_warnings(&s.geometry, &s.bodies));
         Preflight {
             lattice: self.lattice_name().0,
             domain: domain.map(Length::new),
@@ -309,6 +456,7 @@ impl Case {
             fluid_cells: s.geometry.count(FLUID),
             steps: self.steps(c),
             population_bytes: s.geometry.grid().cells() * self.q() * bytes,
+            output_bytes: self.output_estimate(s),
             reynolds: c.reynolds(),
             lattice_velocity: u,
             relaxation_time: tau,
@@ -409,6 +557,7 @@ impl Case {
         {
             return invalid("physics.acceleration: not a vector of the domain");
         }
+        self.validate_fluid(c)?;
         if self.forced() && matches!(n.collision, Model::ConstRhoBgk | Model::Rlb) {
             return invalid(
                 "this collision model has no forced variant; use bgk, trt or smagorinsky_bgk",
@@ -512,9 +661,14 @@ impl Case {
             Some(Reference::Poiseuille) => {
                 let a = self.physics.acceleration;
                 let driven = (periodic_x && a[0] != 0.0 && a[1] == 0.0) || self.inflow().is_some();
-                if dim != 2 || !driven || !self.obstacle.is_empty() {
+                if dim != 2 || !driven || !self.obstacle.is_empty() || self.vessel.is_some() {
                     return invalid(
                         "reference poiseuille: needs an empty D2Q9 channel along x, periodic with an acceleration or with a parabolic inflow at x-",
+                    );
+                }
+                if self.rheology.is_some() && self.inflow().is_some() {
+                    return invalid(
+                        "reference poiseuille: with a rheology the channel must be periodic and driven by an acceleration",
                     );
                 }
             }
@@ -536,12 +690,78 @@ impl Case {
                     );
                 }
             }
-            _ => {}
+            Some(Reference::Pipe) => {
+                let a = self.physics.acceleration;
+                let along_x = match self.vessel {
+                    Some(Obstacle::Cylinder { from, to, .. }) => {
+                        from[1] == to[1] && from[2] == to[2]
+                    }
+                    _ => false,
+                };
+                let driven = periodic_x && a[0] != 0.0 && a[1] == 0.0 && a[2] == 0.0;
+                if dim != 3 || !along_x || !driven || !self.obstacle.is_empty() {
+                    return invalid(
+                        "reference pipe: needs a cylinder along x as vessel, periodic and driven by an acceleration along x",
+                    );
+                }
+            }
+            Some(Reference::NaturalConvection) => {
+                let heat = self.heat.as_ref().filter(|h| {
+                    let [hot, cold] = [Face::XMin, Face::XMax]
+                        .map(|f| h.wall.iter().find(|w| w.face == f).map(|w| w.temperature));
+                    let between =
+                        |a: f64, b: f64| (h.initial - 0.5 * (a + b)).abs() < 1e-9 * a.abs();
+                    h.wall.len() == 2
+                        && matches!((hot, cold), (Some(a), Some(b)) if a > b && between(a, b))
+                        && h.gravity[0] == 0.0
+                        && h.gravity[1] < 0.0
+                });
+                let numbers =
+                    heat.map(|h| h.rayleigh_prandtl(self.physics.length, c.viscosity().si()));
+                let known = |(ra, pr): (f64, f64)| {
+                    olb_functors::natural_convection(ra).is_some() && (pr - 0.71).abs() < 1e-6
+                };
+                let square = self.domain.size == [self.physics.length; 2];
+                if dim != 2 || !square || !numbers.is_some_and(known) {
+                    return invalid(
+                        "reference natural_convection: needs a square D2Q9 cavity, hot at x-, cold at x+, initially at the mean temperature, with gravity along -y, Pr = 0.71 and Ra = 1e3, 1e4, 1e5 or 1e6",
+                    );
+                }
+            }
+            None => {}
         }
         Ok(())
     }
 
-    /// Upper bound of the memory for the lattice and the history of the force, bytes.
+    /// Bytes that a run to its end writes. The entries of a series have whole chunks.
+    fn output_estimate(&self, s: &Setup) -> f64 {
+        let grid = s.geometry.grid();
+        let heat = usize::from(self.heat.is_some());
+        let scalar = if self.precision == Precision::F32 {
+            4
+        } else {
+            8
+        };
+        // checkpoint and image
+        let once = grid.cells() * ((self.q() + 1 + 7 * heat) * scalar + 4 * (6 + heat));
+        let entry: usize = grid
+            .size()
+            .map(|n| n.next_multiple_of(n.min(64)))
+            .iter()
+            .product();
+        let interval = (s.converter)
+            .lattice_time(olb_core::units::Time::new(self.run.interval))
+            .max(1) as u64;
+        let entries = if self.run.series {
+            self.steps(&s.converter).div_ceil(interval)
+        } else {
+            0
+        };
+        once as f64 + entries as f64 * (entry * 4 * (4 + heat)) as f64
+    }
+
+    /// Upper bound of the memory for the lattice, the history of the force and the geometry
+    /// files, bytes.
     fn memory_estimate(&self, c: &UnitConverter) -> f64 {
         let cells: f64 = (self.domain.size.iter())
             .map(|l| l / c.dx().si() + 2.0)
@@ -557,8 +777,17 @@ impl Case {
         } else {
             0.0
         };
+        // prescribed velocities, forces and a second lattice; a frequency per cell
+        let heat = self
+            .heat
+            .as_ref()
+            .map_or(0, |_| (7 + 3 + 3) * scalar + 40 + 16);
+        let omega = self.rheology.map_or(0, |_| scalar);
         // populations, then statistics, materials, dynamics and prescribed fields
-        cells * (self.q() * scalar + 40 + 7 * scalar) as f64 + force
+        let lattice = cells * (self.q() * scalar + 40 + 7 * scalar + heat + omega) as f64;
+        // a mesh with its edges and bins takes several times the size of its file
+        let files: usize = self.files.0.values().map(|f| f.len()).sum();
+        lattice + force + 10.0 * files as f64
     }
 
     fn validate_obstacles(&self) -> Result<(), CaseError> {
@@ -566,7 +795,12 @@ impl Case {
         if self.obstacle.len() > 256 {
             return invalid("obstacle: at most 256");
         }
-        for (k, o) in self.obstacle.iter().enumerate() {
+        for (k, o) in (self.obstacle.iter().chain(&self.vessel)).enumerate() {
+            let k = if k == self.obstacle.len() {
+                "(vessel)".to_string()
+            } else {
+                k.to_string()
+            };
             let finite = |v: &[f64; 3]| v.iter().all(|x| x.is_finite());
             let positive = |r: f64| r.is_finite() && r > 0.0;
             let ok = match o {
@@ -582,6 +816,8 @@ impl Case {
                     }
                     finite(center) && positive(*radius)
                 }
+                Obstacle::Stl { unit, offset, .. } => positive(*unit) && finite(offset),
+                Obstacle::Mask { offset, .. } => finite(offset),
                 Obstacle::Cylinder {
                     from, to, radius, ..
                 } => finite(from) && finite(to) && from != to && positive(*radius),
@@ -629,9 +865,23 @@ impl Case {
         let mut g = SuperGeometry::new(grid);
         g.rename(0, WALL);
         g.rename_interior(WALL, FLUID, 1);
+        if let Some(v) = &self.vessel {
+            let vessel = self.body(v, dx)?;
+            let before = g.count(FLUID);
+            g.rename_in(FLUID, self.vessel_material(), &|p: Point| {
+                !vessel.contains(p)
+            });
+            if g.count(FLUID) == 0 || g.count(FLUID) == before {
+                return invalid(
+                    "vessel: it must cover a part of the domain; check its position and its unit",
+                );
+            }
+            // where the vessel leaves the box, the wall of the box may become an opening;
+            // elsewhere the face belongs to no fluid and disappears in the clean-up
+        }
         for k in 0..self.obstacle.len() {
-            let shape = self.shape(k, dx);
-            if let Some(axis) = (0..dim).find(|&a| is_periodic[a] && crosses(&shape, &g, a)) {
+            let shape = self.body(&self.obstacle[k], dx)?;
+            if let Some(axis) = (0..dim).find(|&a| is_periodic[a] && crosses(&*shape, &g, a)) {
                 return invalid(format!(
                     "obstacle {k}: it crosses the periodic {} faces; move it inside, or give it the same section at both ends",
                     ["x", "y", "z"][axis]
@@ -648,7 +898,7 @@ impl Case {
                 ));
             }
             let before = g.count(FLUID);
-            g.rename_in(FLUID, self.material_of(k), &shape);
+            g.rename_in(FLUID, self.material_of(k), &|p: Point| shape.contains(p));
             if g.count(FLUID) == before {
                 return invalid(format!(
                     "obstacle {k}: it covers no fluid cell; check its position and the resolution"
@@ -699,6 +949,7 @@ impl Case {
             converter,
             geometry: g,
             lattice,
+            bodies: self.curved_bodies(dx)?,
         })
     }
 

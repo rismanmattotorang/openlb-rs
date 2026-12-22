@@ -2,7 +2,7 @@
 //! A simulation as data: read a TOML file, check it, run it, compare it with a reference.
 //!
 //! ```no_run
-//! let case = olb_case::Case::from_toml(&std::fs::read_to_string("cases/cavity2d.toml")?)?;
+//! let case = olb_case::Case::from_file("cases/cavity2d.toml".as_ref())?;
 //! println!("{}", case.check()?);
 //! let report = case.run(&Default::default(), &mut |_| {})?;
 //! println!("{:?}", report.error);
@@ -10,12 +10,13 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod fluid;
 mod model;
 mod observe;
 mod preflight;
 mod runner;
 
-pub use model::Case;
+pub use model::{Case, Rheology};
 pub use observe::{Frame, Observer, Quantity, Slice};
 pub use olb_functors::{ErrorNorms, Oscillation};
 pub use preflight::Preflight;
@@ -42,6 +43,9 @@ pub enum CaseError {
     /// A boundary condition cannot be placed.
     #[error(transparent)]
     Boundary(#[from] olb_boundary::BoundaryError),
+    /// A file that the case names cannot be read.
+    #[error("{0}: {1}")]
+    File(String, std::io::Error),
     /// A file could not be written or read.
     #[error(transparent)]
     Io(#[from] std::io::Error),

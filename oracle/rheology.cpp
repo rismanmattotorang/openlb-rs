@@ -100,5 +100,6 @@ int main(int, char** argv) {
   using namespace descriptors;
   all<D2Q9<OMEGA>, D2Q9<OMEGA, FORCE>>(argv[1], "d2q9");
   all<D3Q19<OMEGA>, D3Q19<OMEGA, FORCE>>(argv[1], "d3q19");
+  all<D3Q27<OMEGA>, D3Q27<OMEGA, FORCE>>(argv[1], "d3q27");
   return 0;
 }

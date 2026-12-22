@@ -34,6 +34,15 @@ The same half an hour later:
 | 128 | f64 | 17.5 | 32.5 | 36.6 | 42.1 | 1.29 | 10.51 20.74 26.15 |
 | 128 | f32 | 18.5 | 55.9 | 65.4 | 70.4 | 1.26 | 10.51 20.74 26.15 |
 
+2026-12-23, `cargo xtask bench P1 64`. The first two rows are from the end of Phase 3, the others from the end of Phase 4, where the kernels moved behind the trait `BulkKernel`:
+
+| Edge | Scalar | openlb-sisd | openlb-simd | openlb-rs-exact | openlb-rs-fast | fast / SIMD | Load |
+|---|---|---:|---:|---:|---:|---:|---|
+| 64 | f64 | not noted | 31.3 | 31.2 | 34.1 | 1.09 | about 150 (1 minute) |
+| 64 | f32 | not noted | 51.6 | 51.1 | 54.0 | 1.05 | about 150 (1 minute) |
+| 64 | f64 | 17.5 | 31.0 | 31.5 | 35.3 | 1.14 | 19.63 31.03 39.53 |
+| 64 | f32 | 18.3 | 51.5 | 51.3 | 54.6 | 1.06 | 19.63 31.03 39.53 |
+
 Gate G2 asks for 0.95 or more in the ratio column. The exact kernels reach 0.98 to 1.17 of OpenLB SIMD.
 
 An earlier version of the same day read the end of each row first. It reached a ratio of 1.04 to 1.25 in some runs and only 0.85 to 1.05 in others, when other programs used the memory (finding F25). The tables show the corrected version. A run at 256³ was stopped, because the machine was short of memory and had begun to swap.

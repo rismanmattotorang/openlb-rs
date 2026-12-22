@@ -24,6 +24,8 @@ pub struct Limits {
     pub memory_gib: f64,
     /// Cell updates of one run: cells times steps.
     pub cell_updates: f64,
+    /// Files of one run, GiB.
+    pub output_gib: f64,
     /// Wall-clock time of one run; then it stops with a checkpoint.
     pub wall_time: Duration,
     /// Runs that wait or compute.
@@ -39,6 +41,7 @@ impl Default for Limits {
         Self {
             memory_gib: 4.0,
             cell_updates: 1e13,
+            output_gib: 20.0,
             wall_time: Duration::from_secs(24 * 3600),
             queue: 32,
             threads: std::thread::available_parallelism().map_or(1, usize::from),
@@ -333,6 +336,13 @@ impl Service {
             return Err(ServiceError::Limit(format!(
                 "the case needs {updates:.2e} cell updates, more than the limit of {:.2e}",
                 self.limits.cell_updates
+            )));
+        }
+        let output = check.output_bytes / f64::from(1 << 30);
+        if output > self.limits.output_gib {
+            return Err(ServiceError::Limit(format!(
+                "the run writes up to {output:.1} GiB, more than the limit of {} GiB; use a longer interval or no series",
+                self.limits.output_gib
             )));
         }
         let start = match parent {

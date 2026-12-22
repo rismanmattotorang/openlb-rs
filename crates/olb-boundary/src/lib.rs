@@ -12,8 +12,10 @@
 
 mod bouzidi;
 mod finite_difference;
+mod scalar;
 
 pub use finite_difference::FiniteDifference;
+pub use scalar::set_fixed_value;
 
 pub use bouzidi::{Bouzidi, Fallback};
 use olb_cell::{CellStatistic, LocalCell, Params};
@@ -50,6 +52,16 @@ pub enum BoundaryError {
     Unsupported {
         /// Requested condition.
         boundary: Boundary,
+        /// Position in the grid.
+        cell: [i32; 3],
+        /// Classification of the cell.
+        kind: BoundaryType,
+        /// Outward normal; zero if the cell could not be classified.
+        normal: [i8; 3],
+    },
+    /// A wall with a fixed value of a transported scalar must be flat or an outer edge.
+    #[error("no fixed value for the scalar at {cell:?} ({kind:?}, normal {normal:?})")]
+    Scalar {
         /// Position in the grid.
         cell: [i32; 3],
         /// Classification of the cell.

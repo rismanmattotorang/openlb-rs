@@ -1,0 +1,44 @@
+# A cosmetic cream in a filling pipe after Herschel and Bulkley: a plug in the middle that
+# slides on a thin sheared layer. Upstream has the model but no such case.
+#
+# The values are of the size that rheometers report for lotions; they are no measurement of
+# a product.
+name = "cream_pipe3d"
+description = "Herschel-Bulkley cream in a pipe"
+lattice = "D3Q19"
+reference = "pipe"
+
+[physics]
+length = 0.02            # pipe diameter, m
+velocity = 0.11         # about the plug velocity, m/s
+viscosity = 5e-3         # m²/s, sets the time step and the Reynolds number
+density = 1000.0
+acceleration = [40.0, 0.0, 0.0]
+
+[rheology]
+model = "herschel_bulkley"
+consistency = 12.0       # Pa s^n
+exponent = 0.6
+yield_stress = 80.0      # Pa; the plug has 40 % of the radius
+min_shear_rate = 0.05    # 1/s
+
+[numerics]
+resolution = 40
+relaxation_time = 0.8
+collision = "bgk"
+
+[domain]
+size = [0.002, 0.021, 0.021]
+periodic = ["x"]
+
+[vessel]
+shape = "cylinder"
+from = [0.0, 0.0105, 0.0105]
+to = [0.002, 0.0105, 0.0105]
+radius = 0.01
+curved = true
+
+[run]
+max_time = 0.2
+interval = 0.002
+residual = 1e-7

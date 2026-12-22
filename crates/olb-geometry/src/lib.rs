@@ -8,13 +8,17 @@
 pub mod balance;
 mod decomposition;
 pub mod indicator;
+mod mask;
 pub mod material;
+mod mesh;
 pub mod normal;
 
 pub use balance::Assignment;
 pub use decomposition::{Cuboid, CuboidDecomposition, DecompositionError};
 pub use indicator::{Indicator, Point, Shape, Surface};
+pub use mask::Mask;
 pub use material::SuperGeometry;
+pub use mesh::{Mesh, MeshError};
 pub use normal::{BoundaryType, discrete_normal};
 
 /// Integer cell position in the global grid.

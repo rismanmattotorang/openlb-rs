@@ -66,8 +66,13 @@ pub trait Float: Sqrt + PartialOrd + Default {
     const NAME: &'static str;
     /// VTK type name.
     const VTK: &'static str;
+    /// Distance between 1 and the next larger value.
+    const EPSILON: Self;
     /// Size in bytes.
     const BYTES: usize;
+    /// `self` to the power `e`. The last bit depends on the mathematics library of the
+    /// system, unlike everything else here.
+    fn powf(self, e: Self) -> Self;
     /// Nearest representable value.
     fn from_f64(v: f64) -> Self;
     /// Lossless widening.
@@ -104,7 +109,11 @@ macro_rules! float {
         impl Float for $t {
             const NAME: &'static str = stringify!($t);
             const VTK: &'static str = $vtk;
+            const EPSILON: Self = $t::EPSILON;
             const BYTES: usize = size_of::<$t>();
+            fn powf(self, e: Self) -> Self {
+                $t::powf(self, e)
+            }
             #[inline(always)]
             fn from_f64(v: f64) -> Self {
                 v as $t

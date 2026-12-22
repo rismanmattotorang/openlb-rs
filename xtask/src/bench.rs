@@ -21,17 +21,105 @@ const PROGRAMS: [&str; 4] = [
 
 type Rates = BTreeMap<(String, String), f64>;
 
-/// `bench P1 [steps] N...`: one table per edge length.
-pub fn p1(args: &[&str]) -> Res {
+/// `[steps] N...`; 0 steps: about 10 million updates per run.
+fn sizes(args: &[&str]) -> Res<(usize, Vec<usize>)> {
     let mut numbers = Vec::new();
     for a in args {
         numbers.push(a.parse::<usize>().map_err(|e| format!("{a}: {e}"))?);
     }
-    let (steps, sizes) = match numbers[..] {
+    Ok(match numbers[..] {
         [] => (0, vec![64]),
         [n] => (0, vec![n]),
         [steps, ref sizes @ ..] => (steps, sizes.to_vec()),
-    };
+    })
+}
+
+fn steps_for(n: usize, steps: usize) -> usize {
+    if steps > 0 {
+        steps
+    } else {
+        (10_000_000 / n.pow(3)).clamp(3, 400)
+    }
+}
+
+/// `bench P2 [steps] N...`: the same box on more and more processes.
+pub fn p2(args: &[&str]) -> Res {
+    const PROCESSES: [usize; 3] = [1, 2, 4];
+    let (steps, sizes) = sizes(args)?;
+    let upstream = oracle::build_parallel()?;
+    println!("building openlb-rs with MPI");
+    run(Command::new("cargo")
+        .args(["build", "--quiet", "--profile", "bench"])
+        .args(["-p", "olb-lattice", "--features", "mpi"])
+        .args(["--example", "bench_p2"])
+        .env("CARGO_TARGET_DIR", root().join("target/bench"))
+        .current_dir(root()))?;
+    let programs = [
+        upstream,
+        root().join("target/bench/release/examples/bench_p2"),
+    ];
+    println!("\nP2: the box of P1 on MPI processes, one block and one thread each.");
+    println!("Million cell updates per second of wall time, best of {ROUNDS} x 5 runs.");
+    println!("CPU: {}", cpu());
+    println!("\n| Edge | Scalar | Processes | openlb-simd | openlb-rs | ratio | Load |");
+    println!("|---|---|---|---|---|---|---|");
+    for n in sizes {
+        let steps = steps_for(n, steps);
+        let mut best = Rates::new();
+        let mut bits = BTreeMap::new();
+        for _ in 0..ROUNDS {
+            for processes in PROCESSES {
+                for program in &programs {
+                    let out = capture(
+                        Command::new("mpirun")
+                            .args(["-n", &processes.to_string()])
+                            .arg(program)
+                            .args([n.to_string(), steps.to_string()])
+                            .env("RAYON_NUM_THREADS", "1")
+                            .current_dir(root().join("target")),
+                    )?;
+                    for (key, rate) in out.lines().filter_map(parse) {
+                        let b = best.entry(key).or_insert(0.0);
+                        *b = b.max(rate);
+                    }
+                    for line in out.lines().filter(|l| l.starts_with("BITS ")) {
+                        let w: Vec<&str> = line.split_whitespace().collect();
+                        let known = bits.entry(w[1].to_string()).or_insert(w[3].to_string());
+                        if known != w[3] {
+                            return Err(format!("{processes} processes change the result: {line}"));
+                        }
+                    }
+                }
+            }
+        }
+        if bits.len() != 2 {
+            return Err("openlb-rs printed no check of its bits".into());
+        }
+        for scalar in ["f64", "f32"] {
+            for processes in PROCESSES {
+                let rate = |who: &str| {
+                    let key = (format!("{scalar}/{processes}"), who.to_string());
+                    best.get(&key).copied().ok_or(format!("{who}: no result"))
+                };
+                let (theirs, ours) = (rate("openlb-simd")?, rate("openlb-rs")?);
+                println!(
+                    "| {n} | {scalar} | {processes} | {theirs:.1} | {ours:.1} | {:.2} | {} |",
+                    ours / theirs,
+                    load()
+                );
+            }
+        }
+        println!(
+            "\nAll process counts gave the same bits after {} steps.\n",
+            5 * steps + 5
+        );
+    }
+    Ok(())
+}
+
+/// `bench P1 [steps] N...`: one table per edge length.
+pub fn p1(args: &[&str]) -> Res {
+    let (steps, sizes) = sizes(args)?;
     let upstream = oracle::build()?;
     println!("building openlb-rs");
     run(Command::new("cargo")
@@ -60,12 +148,7 @@ pub fn p1(args: &[&str]) -> Res {
     );
     println!("|---|---|{}---|---|", "---|".repeat(PROGRAMS.len()));
     for n in sizes {
-        // about 10 million updates per run unless told otherwise
-        let steps = if steps > 0 {
-            steps
-        } else {
-            (10_000_000 / n.pow(3)).clamp(3, 400)
-        };
+        let steps = steps_for(n, steps);
         let best = measure(&programs, n, steps)?;
         for scalar in ["f64", "f32"] {
             let rate = |who: &str| {

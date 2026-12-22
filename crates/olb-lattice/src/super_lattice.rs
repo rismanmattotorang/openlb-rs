@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The lattice as a whole.
 
-use crate::block::{BOUNCE_BACK, BULK, Block, BulkKernel, CUSTOM, Kernel, NONE, Placed, Table};
+use crate::block::{BOUNCE_BACK, BULK, Block, CUSTOM, NONE, Placed, Table};
 use crate::layout::Layout;
 use crate::statistics::SKIP;
 use crate::{CellDynamics, LatticeSpec, Order, PostStreamOperator, Statistics};
 use olb_cell::{LocalCell, Params};
+use olb_comm::{Communicator, Solo};
 use olb_core::Float;
-use olb_descriptor::NavierStokes;
+use olb_descriptor::{Descriptor, NavierStokes};
 use olb_dynamics::Collision;
 use olb_dynamics::equilibrium::second_order_all;
 use olb_kernels::Kernels;
-use olb_platform_simd::{Backend, SimdFloat};
+use olb_platform_simd::{Backend, BulkKernel, SimdFloat, vectorised};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 /// Halo width. Post-stream operators may read this far.
@@ -45,12 +45,16 @@ pub enum LatticeError {
     /// An operator reads beyond the halo.
     #[error("operator reads offset {0:?}, beyond the halo of {OVERLAP} cells")]
     Reach([i32; 3]),
+    /// Every block needs a process that exists.
+    #[error("the blocks are not distributed over the processes")]
+    Distribution,
     /// Too many distinct boundary dynamics.
     #[error("more than {} registered dynamics", u16::MAX - CUSTOM)]
     TooManyDynamics,
 }
 
-/// One value to copy into a halo before streaming: population, target and source.
+/// One value to copy into a halo before streaming: population, target and source. The source
+/// is a cell of a local block, or a place in the message of the process that holds the block.
 #[derive(Clone, Copy)]
 struct Pull {
     pop: u8,
@@ -59,7 +63,7 @@ struct Pull {
     source: u32,
 }
 
-/// One whole cell to copy into a halo before an operator level.
+/// One whole cell to copy into a halo. The source is as in [`Pull`].
 #[derive(Clone, Copy)]
 struct PullCell {
     target: usize,
@@ -67,26 +71,59 @@ struct PullCell {
     source: usize,
 }
 
-#[derive(Default)]
+/// What goes from one process to another. Every process builds the lists of all others, in
+/// the same order; so both ends of a message agree on it without a word.
+struct Traffic<T> {
+    /// Per peer: what to send.
+    send: Vec<Vec<T>>,
+    /// Per peer: how many items arrive.
+    receive: Vec<usize>,
+}
+
+impl<T> Traffic<T> {
+    fn new(size: usize) -> Self {
+        Self {
+            send: (0..size).map(|_| Vec::new()).collect(),
+            receive: vec![0; size],
+        }
+    }
+    /// Place of the next item from a peer in its message.
+    fn arrive(&mut self, peer: usize) -> usize {
+        self.receive[peer] += 1;
+        self.receive[peer] - 1
+    }
+}
+
+/// Copies of whole halo cells, per block.
+struct CellPlan {
+    pulls: Vec<Vec<PullCell>>,
+    traffic: Traffic<(usize, usize)>,
+}
+
 struct Plan {
     /// Per block: values needed for streaming.
     stream: Vec<Vec<Pull>>,
+    /// Values for other processes: population, block, cell.
+    traffic: Traffic<(u8, u32, u32)>,
     /// Per block: halo values that stream into the core from outside the domain.
     vacuum: Vec<Vec<(u8, u32)>>,
-    /// Per operator level and block: cells read by the operators.
-    levels: BTreeMap<u8, Vec<Vec<PullCell>>>,
+    /// Per operator level: cells read by the operators.
+    levels: BTreeMap<u8, CellPlan>,
 }
 
 /// A lattice of blocks with one bulk collision operator.
 ///
 /// Upstream: src/core/superLattice.h @ 11b5b76e
-pub struct SuperLattice<R: Float, D: NavierStokes> {
+pub struct SuperLattice<R: Float, D: Descriptor> {
     spec: LatticeSpec,
     blocks: Vec<Block<R, D>>,
     /// Block of every global cell; `u32::MAX` where the grid holds none.
     owner: Vec<u32>,
     bulk: Box<dyn BulkKernel<R, D>>,
     table: Table<R, D>,
+    comm: Arc<dyn Communicator>,
+    /// Process that holds a block.
+    rank_of: Vec<usize>,
     plan: Option<Plan>,
     /// Collision parameters.
     pub params: Params<R>,
@@ -100,11 +137,52 @@ pub struct SuperLattice<R: Float, D: NavierStokes> {
 
 impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
     /// A lattice at rest. Its bulk cells will collide with `K`; no cell has dynamics yet.
-    pub fn new<K>(_bulk: K, spec: LatticeSpec, params: Params<R>) -> Result<Self, LatticeError>
+    ///
+    /// The kernels of `K` are compiled where this is called. Use
+    /// [`with_kernel`](Self::with_kernel) for the models of
+    /// [`BulkKernels`](olb_platform_simd::BulkKernels).
+    pub fn new<K>(bulk: K, spec: LatticeSpec, params: Params<R>) -> Result<Self, LatticeError>
     where
         R: SimdFloat,
         K: Collision<R> + Kernels<D>,
     {
+        Self::with_kernel(vectorised(bulk), spec, params)
+    }
+
+    /// Set all populations to the equilibrium for the given density and velocity. Cells
+    /// without dynamics keep zero populations.
+    pub fn define_equilibrium(&mut self, f: impl Fn([i32; 3]) -> (R, [R; 3])) {
+        self.define_populations(|r| {
+            let (rho, u) = f(r);
+            second_order_all::<R, D>(rho, &u)
+        });
+    }
+}
+
+impl<R: Float, D: Descriptor> SuperLattice<R, D> {
+    /// A lattice at rest whose bulk cells collide with `bulk`; no cell has dynamics yet.
+    pub fn with_kernel(
+        bulk: Box<dyn BulkKernel<R, D>>,
+        spec: LatticeSpec,
+        params: Params<R>,
+    ) -> Result<Self, LatticeError> {
+        let rank_of = vec![0; spec.blocks.len()];
+        Self::distributed(bulk, spec, params, Arc::new(Solo), rank_of)
+    }
+
+    /// A lattice whose blocks belong to several processes. `rank_of` names the process of
+    /// every block. All processes must make the same calls with the same arguments; each
+    /// one stores only its own blocks. The flow does not depend on the distribution.
+    pub fn distributed(
+        bulk: Box<dyn BulkKernel<R, D>>,
+        spec: LatticeSpec,
+        params: Params<R>,
+        comm: Arc<dyn Communicator>,
+        rank_of: Vec<usize>,
+    ) -> Result<Self, LatticeError> {
+        if rank_of.len() != spec.blocks.len() || rank_of.iter().any(|&r| r >= comm.size()) {
+            return Err(LatticeError::Distribution);
+        }
         if (D::D == 2 && spec.size[2] != 1) || spec.size.contains(&0) {
             return Err(LatticeError::Dimension(spec.size, D::D));
         }
@@ -119,14 +197,24 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
                 }
                 owner[spec.index(r)] = b as u32;
             }
-            blocks.push(Block::new(layout));
+            if rank_of[b] != comm.rank() {
+                blocks.push(Block::remote(layout));
+                continue;
+            }
+            let mut block = Block::new(layout);
+            if bulk.local_omega() {
+                block.omega = vec![params.omega; block.kind.len()];
+            }
+            blocks.push(block);
         }
         Ok(Self {
             spec,
             blocks,
             owner,
-            bulk: Box::new(Kernel::<K>(PhantomData)),
+            bulk,
             table: Vec::new(),
+            comm,
+            rank_of,
             plan: None,
             params,
             order: Order::default(),
@@ -162,7 +250,7 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
 
     /// Visit every cell of every block, halo included, that maps to a cell of the domain.
     fn for_all(&mut self, mut f: impl FnMut(&mut Block<R, D>, usize, [i32; 3])) {
-        for b in &mut self.blocks {
+        for b in self.blocks.iter_mut().filter(|b| b.is_local()) {
             for r in b.layout.positions(true) {
                 if let (Some(cell), Some(g)) = (b.layout.index(r), self.spec.wrap(r)) {
                     f(b, cell, g);
@@ -237,15 +325,34 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
         });
     }
 
-    /// Set all populations to the equilibrium for the given density and velocity. Cells
-    /// without dynamics keep zero populations.
-    pub fn define_equilibrium(&mut self, f: impl Fn([i32; 3]) -> (R, [R; 3])) {
+    /// Set all populations. Cells without dynamics keep zero populations.
+    pub fn define_populations(&mut self, f: impl Fn([i32; 3]) -> D::Pops<R>) {
         self.for_all(|b, cell, r| {
             if b.kind[cell] != NONE {
-                let (rho, u) = f(r);
-                b.set_pops(cell, &second_order_all::<R, D>(rho, &u));
+                b.set_pops(cell, &f(r));
             }
         });
+    }
+
+    /// Relaxation frequency of a cell; `None` if the model uses the same one everywhere or
+    /// outside the domain.
+    pub fn omega(&self, r: [i32; 3]) -> Option<R> {
+        self.locate(r)
+            .and_then(|(b, c)| self.blocks[b].omega.get(c).copied())
+    }
+
+    /// Restore the relaxation frequency of a cell of a model that changes it.
+    pub fn set_omega(&mut self, r: [i32; 3], omega: R) {
+        if let Some((b, c)) = self.locate(r)
+            && let Some(v) = self.blocks[b].omega.get_mut(c)
+        {
+            *v = omega;
+        }
+    }
+
+    /// Does the model change the relaxation frequency from cell to cell?
+    pub fn has_local_omega(&self) -> bool {
+        self.bulk.local_omega()
     }
 
     /// Apply the post-stream operators to the initial state. Call it once, after dynamics,
@@ -261,13 +368,37 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
         self.plan = Some(plan);
     }
 
-    fn locate(&self, r: [i32; 3]) -> Option<(usize, usize)> {
+    /// Block and cell of a position, wherever the block is stored.
+    fn place(&self, r: [i32; 3]) -> Option<(usize, usize)> {
         let g = self.spec.wrap(r)?;
         let b = self.owner[self.spec.index(g)] as usize;
         Some((b, self.blocks.get(b)?.layout.index(g)?))
     }
 
-    /// Populations of a cell as deviations `f − t`; `None` outside the domain.
+    /// The same for cells of this process only.
+    fn locate(&self, r: [i32; 3]) -> Option<(usize, usize)> {
+        self.place(r).filter(|&(b, _)| self.blocks[b].is_local())
+    }
+
+    /// The same for functions that would otherwise answer with a value for a cell that they
+    /// cannot see.
+    fn locate_or_panic(&self, r: [i32; 3]) -> Option<(usize, usize)> {
+        let place = self.place(r);
+        let here = place.is_none_or(|(b, _)| self.blocks[b].is_local());
+        assert!(
+            here,
+            "cell {r:?} belongs to another process; gather instead"
+        );
+        place
+    }
+
+    /// The processes that share the lattice.
+    pub fn communicator(&self) -> &dyn Communicator {
+        &*self.comm
+    }
+
+    /// Populations of a cell as deviations `f − t`; `None` outside the domain and, as for all
+    /// other functions that read a cell, on processes that do not hold it.
     pub fn populations(&self, r: [i32; 3]) -> Option<D::Pops<R>> {
         self.locate(r).map(|(b, c)| self.blocks[b].pops(c))
     }
@@ -292,16 +423,22 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
 
     /// Density and velocity in lattice units, as defined by the dynamics of the cell. Cells
     /// outside the domain are at rest with unit density.
+    ///
+    /// # Panics
+    /// If another process holds the cell. See [`gather_rho_u`](Self::gather_rho_u).
     pub fn rho_u(&self, r: [i32; 3]) -> (R, [R; 3]) {
-        match self.locate(r) {
+        match self.locate_or_panic(r) {
             Some((b, c)) => self.blocks[b].rho_u(c, &*self.bulk, &self.table),
             None => (R::one(), [R::zero(); 3]),
         }
     }
 
     /// Non-equilibrium stress of a bulk cell in lattice units: `xx, xy, (xz), yy, (yz, zz)`.
+    ///
+    /// # Panics
+    /// If another process holds the cell.
     pub fn stress(&self, r: [i32; 3]) -> [R; 6] {
-        match self.locate(r) {
+        match self.locate_or_panic(r) {
             Some((b, c)) => self.bulk.stress(&self.blocks[b].local(c)),
             None => [R::zero(); 6],
         }
@@ -314,50 +451,58 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
     }
 
     fn build_plan(&mut self) -> Plan {
-        let mut plan = Plan::default();
-        for b in &mut self.blocks {
+        let (me, size) = (self.comm.rank(), self.comm.size());
+        let mut plan = Plan {
+            stream: Vec::new(),
+            traffic: Traffic::new(size),
+            vacuum: Vec::new(),
+            levels: BTreeMap::new(),
+        };
+        for b in self.blocks.iter_mut().filter(|b| b.is_local()) {
             b.schedule();
         }
-        for b in &self.blocks {
+        for (k, b) in self.blocks.iter().enumerate() {
             let (mut pulls, mut vacuum) = (Vec::new(), Vec::new());
             for r in b.layout.positions(true).filter(|&r| !b.layout.is_core(r)) {
                 let Some(target) = b.layout.index(r) else {
                     continue;
                 };
-                let source = self.locate(r);
+                let source = self.place(r);
                 for (i, c) in D::C.iter().enumerate() {
                     let to = std::array::from_fn(|d| r[d] + i32::from(c[d]));
                     if !b.layout.is_core(to) {
                         continue;
                     }
-                    match source {
-                        Some((block, cell)) => pulls.push(Pull {
-                            pop: i as u8,
-                            target: target as u32,
+                    let (pop, target) = (i as u8, target as u32);
+                    let Some((block, cell)) = source else {
+                        vacuum.push((pop, target));
+                        continue;
+                    };
+                    let (to, from) = (self.rank_of[k], self.rank_of[block]);
+                    if to == me {
+                        let source = if from == me {
+                            cell
+                        } else {
+                            plan.traffic.arrive(from)
+                        };
+                        pulls.push(Pull {
+                            pop,
+                            target,
                             block: block as u32,
-                            source: cell as u32,
-                        }),
-                        None => vacuum.push((i as u8, target as u32)),
+                            source: source as u32,
+                        });
+                    } else if from == me {
+                        plan.traffic.send[to].push((pop, block as u32, cell as u32));
                     }
                 }
             }
             plan.stream.push(pulls);
             plan.vacuum.push(vacuum);
         }
-        let levels: BTreeSet<u8> = self
-            .blocks
-            .iter()
-            .flat_map(|b| b.operators.iter().map(|o| o.op.level()))
-            .collect();
+        let operators = self.blocks.iter().flat_map(|b| &b.operators);
+        let levels: BTreeSet<u8> = operators.map(|o| o.op.level()).collect();
         for level in levels {
-            let per_block = self.blocks.iter().map(|b| {
-                let mut cells = BTreeMap::new();
-                // only halo cells need a copy; they are found by their global position
-                let core: BTreeSet<usize> = b
-                    .layout
-                    .positions(false)
-                    .filter_map(|r| b.layout.index(r))
-                    .collect();
+            let cells = self.plan_cells(|b| {
                 let mut wanted = BTreeSet::new();
                 for o in b.operators.iter().filter(|o| o.op.level() == level) {
                     let reads: Vec<isize> =
@@ -366,29 +511,86 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
                         wanted.extend(reads.iter().map(|d| (cell as isize + d) as usize));
                     }
                 }
-                wanted.retain(|c| !core.contains(c));
-                if !wanted.is_empty() {
-                    for r in b.layout.positions(true) {
-                        if let (Some(target), Some((block, source))) =
-                            (b.layout.index(r), self.locate(r))
-                            && wanted.contains(&target)
-                        {
-                            cells.insert(
-                                target,
-                                PullCell {
-                                    target,
-                                    block,
-                                    source,
-                                },
-                            );
-                        }
-                    }
-                }
-                cells.into_values().collect()
+                Some(wanted)
             });
-            plan.levels.insert(level, per_block.collect());
+            plan.levels.insert(level, cells);
         }
         plan
+    }
+
+    /// How to fill halo cells: the wanted ones, or all if the choice is `None`.
+    fn plan_cells(&self, wanted: impl Fn(&Block<R, D>) -> Option<BTreeSet<usize>>) -> CellPlan {
+        let me = self.comm.rank();
+        let mut plan = CellPlan {
+            pulls: Vec::new(),
+            traffic: Traffic::new(self.comm.size()),
+        };
+        for (k, b) in self.blocks.iter().enumerate() {
+            let wanted = wanted(b);
+            let mut pulls = Vec::new();
+            let none = wanted.as_ref().is_some_and(BTreeSet::is_empty);
+            // only halo cells need a copy; they are found by their global position
+            let halo = b.layout.positions(true).filter(|&r| !b.layout.is_core(r));
+            for r in halo.filter(|_| !none) {
+                let Some(target) = b.layout.index(r) else {
+                    continue;
+                };
+                if wanted.as_ref().is_some_and(|w| !w.contains(&target)) {
+                    continue;
+                }
+                let Some((block, cell)) = self.place(r) else {
+                    continue;
+                };
+                let (to, from) = (self.rank_of[k], self.rank_of[block]);
+                if to == me {
+                    let source = if from == me {
+                        cell
+                    } else {
+                        plan.traffic.arrive(from)
+                    };
+                    pulls.push(PullCell {
+                        target,
+                        block,
+                        source,
+                    });
+                } else if from == me {
+                    plan.traffic.send[to].push((block, cell));
+                }
+            }
+            plan.pulls.push(pulls);
+        }
+        plan
+    }
+
+    /// Exchange `width` numbers per item with the other processes. The result holds one list
+    /// per process.
+    fn swap<T>(
+        &self,
+        traffic: &Traffic<T>,
+        width: usize,
+        read: impl Fn(&T, &mut Vec<u8>),
+    ) -> Vec<Vec<R>> {
+        let size = self.comm.size();
+        if size == 1 {
+            return vec![Vec::new()];
+        }
+        let filled = traffic.send.iter().enumerate();
+        let send = filled.filter(|(_, items)| !items.is_empty());
+        let send = send.map(|(peer, items)| {
+            let mut bytes = Vec::with_capacity(items.len() * width * R::BYTES);
+            items.iter().for_each(|i| read(i, &mut bytes));
+            (peer, bytes)
+        });
+        let from: Vec<(usize, usize)> = (traffic.receive.iter().enumerate())
+            .filter(|&(_, &n)| n > 0)
+            .map(|(peer, n)| (peer, n * width * R::BYTES))
+            .collect();
+        let got = self.comm.exchange(send.collect(), &from);
+        let mut out = vec![Vec::new(); size];
+        for (&(peer, _), bytes) in from.iter().zip(got) {
+            out[peer] = numbers(&bytes);
+        }
+        out
     }
 
     /// Advance one step without collecting statistics, unless the model needs them.
@@ -414,20 +616,31 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
 
         self.blocks
             .par_iter_mut()
+            .filter(|b| b.is_local())
             .for_each(|b| b.collide(backend, &params, bulk, table, statistics));
 
-        let blocks = &self.blocks;
+        let incoming = self.swap(&plan.traffic, 1, |&(pop, block, cell), out| {
+            let column = &self.blocks[block as usize].columns[usize::from(pop)];
+            column.get(cell as usize).write_le(out);
+        });
+        let (blocks, rank_of) = (&self.blocks, &self.rank_of);
         let halos: Vec<Vec<R>> = plan
             .stream
             .par_iter()
             .map(|pulls| {
                 let read = |p: &Pull| {
-                    blocks[p.block as usize].columns[usize::from(p.pop)].get(p.source as usize)
+                    let (block, source) = (p.block as usize, p.source as usize);
+                    if blocks[block].is_local() {
+                        blocks[block].columns[usize::from(p.pop)].get(source)
+                    } else {
+                        incoming[rank_of[block]][source]
+                    }
                 };
                 pulls.iter().map(read).collect()
             })
             .collect();
-        self.blocks.par_iter_mut().enumerate().for_each(|(k, b)| {
+        let blocks = self.blocks.par_iter_mut().enumerate();
+        blocks.filter(|(_, b)| b.is_local()).for_each(|(k, b)| {
             for (p, &v) in plan.stream[k].iter().zip(&halos[k]) {
                 b.columns[usize::from(p.pop)].set(p.target as usize, v);
             }
@@ -447,15 +660,27 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
 
     /// Run the operators level by level, with an exchange of whole cells before each level.
     fn post_stream(&mut self, plan: &Plan) {
-        let (params, bulk, table, order) = (self.params, &*self.bulk, &self.table, self.order);
         for (&level, cells) in &plan.levels {
-            let blocks = &self.blocks;
-            let halos: Vec<Vec<D::Pops<R>>> = cells
-                .par_iter()
-                .map(|c| c.iter().map(|p| blocks[p.block].pops(p.source)).collect())
+            let incoming = self.swap(&cells.traffic, D::Q, |&(block, cell), out| {
+                let pops = self.blocks[block].pops(cell);
+                pops.as_ref().iter().for_each(|v| v.write_le(out));
+            });
+            let (blocks, rank_of) = (&self.blocks, &self.rank_of);
+            let read = |p: &PullCell| {
+                if blocks[p.block].is_local() {
+                    blocks[p.block].pops(p.source)
+                } else {
+                    let message = &incoming[rank_of[p.block]];
+                    D::pops(|i| message[p.source * D::Q + i])
+                }
+            };
+            let halos: Vec<Vec<D::Pops<R>>> = (cells.pulls.par_iter())
+                .map(|c| c.iter().map(read).collect())
                 .collect();
-            self.blocks.par_iter_mut().enumerate().for_each(|(k, b)| {
-                for (p, v) in cells[k].iter().zip(&halos[k]) {
+            let (params, bulk, table, order) = (self.params, &*self.bulk, &self.table, self.order);
+            let blocks = self.blocks.par_iter_mut().enumerate();
+            blocks.filter(|(_, b)| b.is_local()).for_each(|(k, b)| {
+                for (p, v) in cells.pulls[k].iter().zip(&halos[k]) {
                     b.set_pops(p.target, v);
                 }
                 b.apply_operators(level, order, &params, bulk, table);
@@ -463,21 +688,284 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
         }
     }
 
+    /// Copy the prescribed fields of core cells into the halos that show them.
+    fn exchange_fields(&mut self) {
+        let plan = self.plan_cells(|_| None);
+        let own = |block: usize, cell: usize| {
+            let l = self.blocks[block].local(cell);
+            let [[a, b, c], [d, e, f]] = [l.force, l.velocity];
+            [a, b, c, d, e, f]
+        };
+        let incoming = self.swap(&plan.traffic, 6, |&(block, cell), out| {
+            own(block, cell).iter().for_each(|v| v.write_le(out));
+        });
+        let read = |p: &PullCell| -> [R; 6] {
+            if self.blocks[p.block].is_local() {
+                own(p.block, p.source)
+            } else {
+                let message = &incoming[self.rank_of[p.block]];
+                std::array::from_fn(|i| message[6 * p.source + i])
+            }
+        };
+        let halos: Vec<Vec<[R; 6]>> = (plan.pulls.iter())
+            .map(|c| c.iter().map(read).collect())
+            .collect();
+        for ((b, pulls), values) in self.blocks.iter_mut().zip(&plan.pulls).zip(halos) {
+            for (p, v) in pulls.iter().zip(values) {
+                for (axis, f) in b.force.iter_mut().zip(v) {
+                    if let Some(t) = axis.get_mut(p.target) {
+                        *t = f;
+                    }
+                }
+                if let Some(t) = b.velocity.get_mut(p.target) {
+                    *t = [v[3], v[4], v[5]];
+                }
+            }
+        }
+    }
+
+    /// Collect `width` numbers per cell on process 0, in global cell order; `rest` where no
+    /// cell is stored. The other processes get `None`.
+    fn gather(
+        &self,
+        rest: &[R],
+        read: impl Fn(&Block<R, D>, usize, &mut Vec<u8>),
+    ) -> Option<Vec<R>> {
+        let (me, width) = (self.comm.rank(), rest.len());
+        let bytes = |rank: usize| {
+            let mut out = Vec::new();
+            for (b, _) in (self.blocks.iter().zip(&self.rank_of)).filter(|(_, r)| **r == rank) {
+                for cell in b.layout.positions(false).filter_map(|r| b.layout.index(r)) {
+                    read(b, cell, &mut out);
+                }
+            }
+            out
+        };
+        if me != 0 {
+            self.comm.exchange(vec![(0, bytes(me))], &[]);
+            return None;
+        }
+        let cells = |rank: usize| -> usize {
+            let blocks = self.spec.blocks.iter().zip(&self.rank_of);
+            let own = blocks.filter(|(_, r)| **r == rank);
+            own.map(|(b, _)| b.size.iter().product::<usize>()).sum()
+        };
+        let from: Vec<(usize, usize)> = (1..self.comm.size())
+            .map(|p| (p, cells(p) * width * R::BYTES))
+            .collect();
+        let mut parts = vec![bytes(0)];
+        parts.extend(self.comm.exchange(Vec::new(), &from));
+        let mut parts: Vec<_> = (parts.iter())
+            .map(|p| numbers::<R>(p).into_iter())
+            .collect();
+        let mut all: Vec<R> = Vec::with_capacity(self.spec.cells() * width);
+        (0..self.spec.cells()).for_each(|_| all.extend(rest));
+        for (b, &rank) in self.blocks.iter().zip(&self.rank_of) {
+            for r in b.layout.positions(false) {
+                let at = self.spec.index(r) * width;
+                for (v, new) in all[at..at + width].iter_mut().zip(&mut parts[rank]) {
+                    *v = new;
+                }
+            }
+        }
+        Some(all)
+    }
+
+    /// The populations of all cells on process 0, in global cell order; zero where no cell is
+    /// stored. All processes must call it; the others get `None`.
+    pub fn gather_populations(&self) -> Option<Vec<R>> {
+        self.gather(&vec![R::zero(); D::Q], |b, cell, out| {
+            let pops = b.pops(cell);
+            pops.as_ref().iter().for_each(|v| v.write_le(out));
+        })
+    }
+
+    /// Density and velocity of all cells on process 0, like
+    /// [`gather_populations`](Self::gather_populations).
+    pub fn gather_rho_u(&self) -> Option<Vec<(R, [R; 3])>> {
+        let zero = R::zero();
+        let all = self.gather(&[R::one(), zero, zero, zero], |b, cell, out| {
+            let (rho, u) = b.rho_u(cell, &*self.bulk, &self.table);
+            [rho, u[0], u[1], u[2]].iter().for_each(|v| v.write_le(out));
+        })?;
+        let (cells, _) = all.as_chunks::<4>();
+        Some(
+            cells
+                .iter()
+                .map(|&[rho, x, y, z]| (rho, [x, y, z]))
+                .collect(),
+        )
+    }
+
+    /// Statistics of all blocks. Process 0 sees every cell, so the result does not depend on
+    /// the distribution.
     fn reduce(&self) -> Statistics {
+        let (me, size) = (self.comm.rank(), self.comm.size());
+        if size == 1 {
+            return self.reduce_on(&|b| (&self.blocks[b].rho, &self.blocks[b].u_sqr));
+        }
+        let own = |rank: usize| (0..self.blocks.len()).filter(move |&b| self.rank_of[b] == rank);
+        let result = if me == 0 {
+            let len = |b: usize| self.spec.blocks[b].size.iter().product::<usize>();
+            let from: Vec<(usize, usize)> = (1..size)
+                .map(|p| (p, own(p).map(len).sum::<usize>() * 16))
+                .collect();
+            let got = self.comm.exchange(Vec::new(), &from);
+            let mut remote = BTreeMap::new();
+            for (&(p, _), bytes) in from.iter().zip(&got) {
+                let mut v = numbers::<f64>(bytes).into_iter();
+                for b in own(p) {
+                    let rho: Vec<f64> = v.by_ref().take(len(b)).collect();
+                    let u_sqr: Vec<f64> = v.by_ref().take(len(b)).collect();
+                    remote.insert(b, (rho, u_sqr));
+                }
+            }
+            let s = self.reduce_on(&|b| match remote.get(&b) {
+                Some((rho, u_sqr)) => (rho, u_sqr),
+                None => (&self.blocks[b].rho, &self.blocks[b].u_sqr),
+            });
+            let mut bytes = Vec::new();
+            for v in [s.average_rho, s.average_energy, s.max_u, s.cells as f64] {
+                bytes.extend(v.to_le_bytes());
+            }
+            let send = (1..size).map(|p| (p, bytes.clone())).collect();
+            self.comm.exchange(send, &[]);
+            Some(s)
+        } else {
+            let mut bytes = Vec::new();
+            for b in own(me) {
+                let b = &self.blocks[b];
+                (b.rho.iter().chain(&b.u_sqr)).for_each(|v| bytes.extend(v.to_le_bytes()));
+            }
+            self.comm.exchange(vec![(0, bytes)], &[]);
+            let got = self.comm.exchange(Vec::new(), &[(0, 32)]);
+            match numbers::<f64>(&got.concat())[..] {
+                [average_rho, average_energy, max_u, cells] => Some(Statistics {
+                    average_rho,
+                    average_energy,
+                    max_u,
+                    cells: cells as usize,
+                }),
+                _ => None,
+            }
+        };
+        result.unwrap_or_default()
+    }
+
+    fn reduce_on<'a>(&self, of: &dyn Fn(usize) -> (&'a Vec<f64>, &'a Vec<f64>)) -> Statistics {
         match self.order {
-            Order::Upstream => Statistics::upstream(self.blocks.iter().map(Block::statistics)),
+            Order::Upstream => Statistics::upstream((0..self.blocks.len()).map(|b| {
+                let (rho, u_sqr) = of(b);
+                Statistics::sequential(rho, u_sqr)
+            })),
             Order::Deterministic => {
                 let mut rho = vec![SKIP; self.spec.cells()];
                 let mut u_sqr = vec![0.0; self.spec.cells()];
-                for b in &self.blocks {
+                for (k, b) in self.blocks.iter().enumerate() {
+                    let (own_rho, own_u) = of(k);
                     for (k, r) in b.layout.positions(false).enumerate() {
                         let g = self.spec.index(r);
-                        rho[g] = b.rho[k];
-                        u_sqr[g] = b.u_sqr[k];
+                        rho[g] = own_rho[k];
+                        u_sqr[g] = own_u[k];
                     }
                 }
                 Statistics::deterministic(&mut rho, &mut u_sqr)
             }
         }
     }
+}
+
+/// The numbers in a message.
+fn numbers<R: Float>(bytes: &[u8]) -> Vec<R> {
+    // the pieces have the right length, so every one is a number
+    bytes
+        .chunks_exact(R::BYTES)
+        .filter_map(R::read_le)
+        .collect()
+}
+
+/// A cell of one of two coupled lattices.
+pub struct Coupled<'a, R: Float, D: Descriptor> {
+    block: &'a mut Block<R, D>,
+    bulk: &'a dyn BulkKernel<R, D>,
+    table: &'a Table<R, D>,
+    cell: usize,
+}
+
+impl<R: Float, D: Descriptor> Coupled<'_, R, D> {
+    /// Density and velocity as defined by the dynamics of the cell.
+    pub fn rho_u(&self) -> (R, [R; 3]) {
+        self.block.rho_u(self.cell, self.bulk, self.table)
+    }
+    /// Change the body force.
+    pub fn set_force(&mut self, force: [R; 3]) {
+        for (axis, v) in self.block.force.iter_mut().zip(force).take(D::D) {
+            axis[self.cell] = v;
+        }
+    }
+    /// Change the prescribed velocity.
+    pub fn set_velocity(&mut self, u: [R; 3]) {
+        self.block.velocity[self.cell] = u;
+    }
+}
+
+/// Let two lattices on the same grid read and change each other, cell by cell. Run it after
+/// both have made their step.
+///
+/// Upstream: src/core/superLatticeCoupling.h @ 11b5b76e
+pub fn couple<R: Float, A: Descriptor, B: Descriptor>(
+    a: &mut SuperLattice<R, A>,
+    b: &mut SuperLattice<R, B>,
+    f: impl Fn(&mut Coupled<'_, R, A>, &mut Coupled<'_, R, B>) + Sync,
+) -> Result<(), LatticeError> {
+    if a.spec != b.spec {
+        return Err(LatticeError::Tiling);
+    }
+    if a.rank_of != b.rank_of {
+        return Err(LatticeError::Distribution);
+    }
+    fn prepare<R: Float, D: Descriptor>(block: &mut Block<R, D>) {
+        let n = block.kind.len();
+        for axis in &mut block.force[..D::D] {
+            axis.resize(n, R::zero());
+        }
+        block.velocity.resize(n, [R::zero(); 3]);
+    }
+    let (bulk_a, table_a, bulk_b, table_b) = (&*a.bulk, &a.table, &*b.bulk, &b.table);
+    let pairs = a.blocks.par_iter_mut().zip(&mut b.blocks);
+    pairs.filter(|(x, _)| x.is_local()).for_each(|(x, y)| {
+        prepare(x);
+        prepare(y);
+        // equal specifications give equal layouts
+        for r in x.layout.positions(false).collect::<Vec<_>>() {
+            let Some(cell) = x.layout.index(r) else {
+                continue;
+            };
+            if x.kind[cell] == NONE && y.kind[cell] == NONE {
+                continue;
+            }
+            f(
+                &mut Coupled {
+                    block: x,
+                    bulk: bulk_a,
+                    table: table_a,
+                    cell,
+                },
+                &mut Coupled {
+                    block: y,
+                    bulk: bulk_b,
+                    table: table_b,
+                    cell,
+                },
+            );
+        }
+    });
+    // only operators look at the fields of a halo
+    if a.blocks.iter().any(|b| !b.operators.is_empty()) {
+        a.exchange_fields();
+    }
+    if b.blocks.iter().any(|b| !b.operators.is_empty()) {
+        b.exchange_fields();
+    }
+    Ok(())
 }

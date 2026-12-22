@@ -9,13 +9,17 @@
 //! orientation of a boundary, never on cell data.
 #![forbid(unsafe_code)]
 
+pub mod advection_diffusion;
 pub mod collision;
 pub mod equilibrium;
 pub mod fast;
 pub mod momenta;
+pub mod rheology;
 
+pub use advection_diffusion::Transport;
 pub use collision::{
     Bgk, Collision, ConstRhoBgk, ForcedTrt, Guo, Rlb, SmagorinskyBgk, Trt, bounce_back,
     combined_rlb,
 };
 pub use momenta::{Bulk, Momenta};
+pub use rheology::{Rheology, Viscosity};

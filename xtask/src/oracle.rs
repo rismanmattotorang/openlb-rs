@@ -212,6 +212,44 @@ pub fn build() -> Res<PathBuf> {
     build_some(|_| true)
 }
 
+/// Build `bench_p2` with OpenLB's own kernels, SIMD blocks and MPI.
+pub fn build_parallel() -> Res<PathBuf> {
+    let (src, cxx) = (source()?, compiler()?);
+    // the zlib objects do not depend on MPI
+    let out = build_some(|_| false)?;
+    let exe = out.join("bench_p2");
+    let input = root().join("oracle/bench_p2.cpp");
+    if newer(&exe, &[input.clone(), root().join("oracle/common.h")]) {
+        return Ok(exe);
+    }
+    eprintln!("oracle: compiling bench_p2 with mpicxx and {cxx}");
+    let mut c = Command::new("mpicxx");
+    // Open MPI and MPICH each have a variable for the compiler behind the wrapper
+    c.env("OMPI_CXX", &cxx).env("MPICH_CXX", &cxx);
+    let strict = |f: &&&str| !matches!(**f, "-DDISABLE_CSE" | "-ffp-contract=off");
+    c.args(FLAGS.iter().filter(strict))
+        .args(["-O3", "-march=native", "-DPLATFORM_CPU_SIMD"])
+        .arg("-DPARALLEL_MODE_MPI")
+        .arg(format!("-DOLB_UPSTREAM_COMMIT=\"{COMMIT}\""));
+    for dir in ["src", "external/zlib", "external/tinyxml2"] {
+        c.arg(format!("-I{}", src.join(dir).display()));
+    }
+    if cfg!(target_os = "macos") {
+        c.arg(format!("-I{}", root().join("oracle/macos").display()));
+    }
+    c.arg(&input).args(SUPPORT.iter().map(|f| src.join(f)));
+    let objects = fs::read_dir(&out).map_err(|e| e.to_string())?;
+    let zlib = objects
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            name.starts_with("z_") && name.ends_with(".o")
+        });
+    c.args(zlib).arg("-o").arg(&exe);
+    run(&mut c)?;
+    Ok(exe)
+}
+
 fn build_some(wanted: impl Fn(&&Program) -> bool) -> Res<PathBuf> {
     let (src, cxx, out) = (source()?, compiler()?, root().join("target/oracle"));
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;

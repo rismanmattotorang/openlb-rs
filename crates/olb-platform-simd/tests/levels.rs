@@ -45,6 +45,8 @@ fn run<K: Kernels<D>, R: SimdFloat, D: Descriptor>(b: Backend, n: usize, cuts: &
                     &[]
                 }
             }),
+            velocity: &[],
+            omega: &mut [],
             statistic: [&mut rho[from..to], &mut u_sqr[from..to]],
         };
         R::collide::<K, D>(b, rows, &Params::new(R::from_f64(1.3)));
@@ -140,6 +142,8 @@ fn uneven_rows_are_refused() {
     let rows = Rows {
         pops: &mut pops,
         force: [&[]; 3],
+        velocity: &[],
+        omega: &mut [],
         statistic: [&mut [], &mut []],
     };
     f64::collide::<Bgk, D2Q9>(Backend::default(), rows, &Params::new(1.0));

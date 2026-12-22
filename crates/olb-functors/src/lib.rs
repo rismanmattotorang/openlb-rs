@@ -2,11 +2,15 @@
 //! Analytical solutions, reference data and error norms.
 #![forbid(unsafe_code)]
 
+mod channel;
 mod force;
 mod signal;
+mod wall_shear;
 
+pub use channel::{Channel, natural_convection};
 pub use force::{MomentumExchange, coefficients};
 pub use signal::Oscillation;
+pub use wall_shear::WallShear;
 
 use olb_core::units::{Acceleration, Length, Time, Velocity, Viscosity};
 

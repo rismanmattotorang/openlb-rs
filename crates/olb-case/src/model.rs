@@ -3,8 +3,12 @@
 //!
 //! The fields stay private to the crate: outside, a case is only ever a checked whole.
 
-use crate::CaseError;
-use serde::Deserialize;
+use crate::{CaseError, invalid};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Component, Path};
+use std::sync::Arc;
 
 /// A simulation case.
 #[derive(Clone, Debug, Deserialize)]
@@ -17,16 +21,24 @@ pub struct Case {
     #[serde(default)]
     pub(crate) precision: Precision,
     pub(crate) physics: Physics,
+    pub(crate) rheology: Option<Rheology>,
+    pub(crate) heat: Option<Heat>,
     pub(crate) numerics: Numerics,
     pub(crate) domain: Domain,
     #[serde(default)]
     pub(crate) obstacle: Vec<Obstacle>,
+    /// The flow is inside this body: a pipe or a vessel. Openings are where the body leaves
+    /// the box of the domain.
+    pub(crate) vessel: Option<Obstacle>,
     #[serde(default)]
     pub(crate) opening: Vec<Opening>,
     pub(crate) run: Run,
     pub(crate) force: Option<ForceOn>,
     pub(crate) reattachment: Option<Behind>,
     pub(crate) reference: Option<Reference>,
+    /// Contents of the files that the obstacles name.
+    #[serde(skip)]
+    pub(crate) files: Files,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -59,6 +71,108 @@ pub(crate) struct Physics {
     /// Body force per unit mass, m/s².
     #[serde(default)]
     pub acceleration: [f64; 3],
+}
+
+/// Fluids whose viscosity follows the shear rate. All values are for dynamic viscosities and
+/// stresses, as a rheometer reports them; `physics.density` makes them kinematic. The
+/// constant `physics.viscosity` still sets the time step and the Reynolds number.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "model", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Rheology {
+    /// Shear-thinning between two constant viscosities.
+    CarreauYasuda {
+        /// Viscosity at rest, Pa s.
+        viscosity_rest: f64,
+        /// Viscosity at high shear rates, Pa s.
+        viscosity_infinite: f64,
+        /// Time constant, s.
+        time: f64,
+        /// Exponent at high shear rates.
+        exponent: f64,
+        /// Sharpness of the transition.
+        #[serde(default = "two")]
+        transition: f64,
+    },
+    /// A yield stress and one viscosity.
+    Casson {
+        /// Yield stress, Pa.
+        yield_stress: f64,
+        /// Viscosity at high shear rates, Pa s.
+        viscosity: f64,
+    },
+    /// Shear-thinning (exponent below 1) or thickening without limits.
+    PowerLaw {
+        /// Consistency, Pa s^n.
+        consistency: f64,
+        /// Exponent.
+        exponent: f64,
+    },
+    /// A power law with a yield stress.
+    HerschelBulkley {
+        /// Consistency, Pa s^n.
+        consistency: f64,
+        /// Exponent.
+        exponent: f64,
+        /// Yield stress, Pa.
+        yield_stress: f64,
+        /// Below this rate the fluid counts as very stiff instead of rigid, 1/s.
+        min_shear_rate: f64,
+    },
+}
+
+impl Rheology {
+    /// Shear stress in Pa at a shear rate in 1/s.
+    pub fn stress(&self, shear_rate: f64) -> f64 {
+        crate::fluid::law::<f64>(self, 1.0, 1.0, 1.0).at(shear_rate) * shear_rate
+    }
+
+    /// The `[rheology]` section of a case file.
+    pub fn to_toml(&self) -> String {
+        let body = toml::to_string(self).unwrap_or_default();
+        format!("[rheology]\n{body}")
+    }
+}
+
+fn two() -> f64 {
+    2.0
+}
+
+/// Transport of heat, or of any other scalar, and the buoyancy that it causes.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Heat {
+    /// Thermal diffusivity, m²/s.
+    pub diffusivity: f64,
+    /// Temperature at the start, K. Buoyancy vanishes at this temperature.
+    pub initial: f64,
+    /// Coefficient of thermal expansion, 1/K.
+    #[serde(default)]
+    pub expansion: f64,
+    /// m/s²
+    #[serde(default)]
+    pub gravity: [f64; 3],
+    #[serde(default)]
+    pub collision: Transport,
+    /// Faces with a fixed temperature. All other walls are insulated.
+    #[serde(default)]
+    pub wall: Vec<Wall>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Transport {
+    #[default]
+    Bgk,
+    Trt,
+    Rlb,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Wall {
+    pub face: Face,
+    /// K
+    pub temperature: f64,
 }
 
 fn one() -> f64 {
@@ -165,13 +279,55 @@ pub(crate) enum Obstacle {
         #[serde(default)]
         curved: bool,
     },
+    /// A closed surface from an STL file.
+    Stl {
+        /// Path relative to the case file.
+        file: String,
+        /// Length of one unit of the file, m.
+        unit: f64,
+        /// Added to all coordinates, m.
+        #[serde(default)]
+        offset: [f64; 3],
+        #[serde(default)]
+        curved: bool,
+    },
+    /// The voxels with one label in a segmented image (NIfTI).
+    Mask {
+        /// Path relative to the case file.
+        file: String,
+        label: u16,
+        /// Position of the corner of the image, m.
+        #[serde(default)]
+        offset: [f64; 3],
+    },
 }
 
+/// The files of a case by their names in the case file.
+#[derive(Clone, Default)]
+pub(crate) struct Files(pub BTreeMap<String, Arc<Vec<u8>>>);
+
+impl std::fmt::Debug for Files {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
+/// Files larger than this are refused.
+const MAX_FILES: u64 = 1 << 30;
+
 impl Obstacle {
+    pub fn file(&self) -> Option<&str> {
+        match self {
+            Self::Stl { file, .. } | Self::Mask { file, .. } => Some(file),
+            _ => None,
+        }
+    }
     pub fn curved(&self) -> bool {
         match *self {
-            Self::Cuboid { .. } => false,
-            Self::Sphere { curved, .. } | Self::Cylinder { curved, .. } => curved,
+            Self::Cuboid { .. } | Self::Mask { .. } => false,
+            Self::Sphere { curved, .. }
+            | Self::Cylinder { curved, .. }
+            | Self::Stl { curved, .. } => curved,
         }
     }
 }
@@ -262,6 +418,9 @@ pub(crate) struct Run {
     /// `max_time`; the force is evaluated and the residual compared afterwards.
     #[serde(default)]
     pub start_up: f64,
+    /// Write the flow of every interval into a Zarr group, `<name>.zarr`.
+    #[serde(default)]
+    pub series: bool,
     /// Stop when the kinetic energy changes by less than this fraction per interval.
     pub residual: Option<f64>,
     /// Refuse a case that needs more memory than this.
@@ -277,16 +436,70 @@ fn max_memory_gib() -> f64 {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Reference {
-    /// Plane Poiseuille flow along x between walls normal to y.
+    /// Steady flow along x between plane walls normal to y, for the fluid of the case.
     Poiseuille,
+    /// Steady flow in a circular pipe along x, for the fluid of the case.
+    Pipe,
+    /// Buoyant flow in a square cavity with a hot wall at x- and a cold one at x+
+    /// (de Vahl Davis 1983).
+    NaturalConvection,
     /// Centre-line velocity of the lid-driven cavity at Re = 100 (Ghia et al. 1982).
     GhiaRe100,
 }
 
 impl Case {
-    /// Parse a case file. Unknown keys are errors.
+    /// Parse a case file. Unknown keys are errors. A case that names other files needs
+    /// [`from_file`](Self::from_file).
     pub fn from_toml(text: &str) -> Result<Self, CaseError> {
         Ok(toml::from_str(text)?)
+    }
+    /// Read a case file and the geometry files that it names: at most 16, with 1 GiB together.
+    /// Their paths are relative to the case file and must not leave its directory, also not
+    /// through a link.
+    pub fn from_file(path: &Path) -> Result<Self, CaseError> {
+        let mut case = Self::from_toml(&std::fs::read_to_string(path)?)?;
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let names: Vec<String> = (case.obstacle.iter().chain(&case.vessel))
+            .filter_map(|o| o.file().map(str::to_string))
+            .collect();
+        if names.len() > 16 {
+            return invalid("at most 16 obstacles and vessels with files");
+        }
+        let mut left = MAX_FILES;
+        for name in names {
+            let mut parts = Path::new(&name).components();
+            if name.is_empty() || !parts.all(|c| matches!(c, Component::Normal(_))) {
+                return invalid(format!(
+                    "{name}: give a path below the directory of the case file"
+                ));
+            }
+            let file = dir.join(&name);
+            let bad = |e| CaseError::File(name.clone(), e);
+            let file = file.canonicalize().map_err(bad)?;
+            let home = if dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                dir
+            };
+            if !file.starts_with(home.canonicalize()?) {
+                return invalid(format!(
+                    "{name}: leads out of the directory of the case file"
+                ));
+            }
+            // opening a pipe would wait for its writer
+            if !std::fs::metadata(&file).map_err(bad)?.is_file() {
+                return invalid(format!("{name}: not a file"));
+            }
+            let mut bytes = Vec::new();
+            let open = std::fs::File::open(&file).map_err(bad)?;
+            open.take(left + 1).read_to_end(&mut bytes).map_err(bad)?;
+            let Some(rest) = left.checked_sub(bytes.len() as u64) else {
+                return invalid(format!("{name}: the files are larger than 1 GiB together"));
+            };
+            left = rest;
+            case.files.0.insert(name, Arc::new(bytes));
+        }
+        Ok(case)
     }
     /// Name of the case; also the stem of its output files.
     pub fn name(&self) -> &str {
@@ -319,6 +532,12 @@ impl Case {
                 &self.opening,
                 self.run.interval,
                 self.run.start_up,
+                (&self.rheology, &self.heat, &self.vessel),
+                self.files
+                    .0
+                    .values()
+                    .map(|b| olb_io::fingerprint_bytes(b))
+                    .collect::<Vec<_>>(),
             )
         ))
     }
@@ -326,6 +545,10 @@ impl Case {
         if self.lattice == Lattice::D2Q9 { 2 } else { 3 }
     }
     pub(crate) fn forced(&self) -> bool {
-        self.physics.acceleration != [0.0; 3]
+        self.physics.acceleration != [0.0; 3] || self.buoyant()
+    }
+    pub(crate) fn buoyant(&self) -> bool {
+        let push = |h: &Heat| h.expansion != 0.0 && h.gravity != [0.0; 3];
+        self.heat.as_ref().is_some_and(push)
     }
 }

@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Ported from OpenLB:
+//   Copyright (C) 2008 Orestis Malaspinas, Andrea Parmigiani, Jonas Latt
+//   Copyright (C) 2022 Nando Suntoyo, Adrian Kummerlaender
+//! Lattices that drive each other.
+#![forbid(unsafe_code)]
+
+use olb_core::Float;
+use olb_descriptor::Descriptor;
+use olb_lattice::{LatticeError, SuperLattice, couple};
+
+/// Buoyancy after Boussinesq: a temperature lattice pushes the flow, the flow carries the
+/// temperature.
+///
+/// Upstream: NavierStokesAdvectionDiffusionCoupling in
+/// src/dynamics/navierStokesAdvectionDiffusionCoupling.h @ 11b5b76e
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Boussinesq<R> {
+    /// Body force per unit mass and unit of temperature, in lattice units.
+    pub buoyancy: [R; 3],
+    /// Temperature without a force, in lattice units.
+    pub reference: R,
+}
+
+impl<R: Float> Boussinesq<R> {
+    /// Update the force of the flow from the temperature, then the velocity of the
+    /// temperature lattice from the flow. Call it after both lattices have made their step.
+    pub fn apply<F: Descriptor, T: Descriptor>(
+        &self,
+        flow: &mut SuperLattice<R, F>,
+        heat: &mut SuperLattice<R, T>,
+    ) -> Result<(), LatticeError> {
+        couple(flow, heat, |flow, heat| {
+            let difference = heat.rho_u().0 - self.reference;
+            flow.set_force(self.buoyancy.map(|b| b * difference));
+            heat.set_velocity(flow.rho_u().1);
+        })
+    }
+}

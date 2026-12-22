@@ -1,0 +1,25 @@
+[package]
+name = "olb-bio"
+description = "Blood flow: fluid data, pulsating flow, indices of the wall shear stress"
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+olb-case = { path = "../olb-case" }
+olb-core = { path = "../olb-core" }
+olb-functors = { path = "../olb-functors" }
+
+[dev-dependencies]
+olb-boundary = { path = "../olb-boundary" }
+olb-cell = { path = "../olb-cell" }
+olb-descriptor = { path = "../olb-descriptor" }
+olb-dynamics = { path = "../olb-dynamics" }
+olb-geometry = { path = "../olb-geometry" }
+olb-lattice = { path = "../olb-lattice" }

@@ -20,7 +20,7 @@ jobs:
             target
           key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - run: cargo xtask gate --quick
-      - run: cargo test --release -p olb-case --test physics -- --ignored
+      - run: cargo test --release -p olb-case --test physics --test fluids -- --ignored
 
   # Rebuilds the reference from the pinned OpenLB commit and compares it with tests/golden.
   oracle:
@@ -36,6 +36,33 @@ jobs:
       - run: rustup show
       - run: python3 -I proofs/verify_propositions.py
       - run: cargo xtask oracle verify
+
+  # Real MPI processes: any number of them must give the same bits.
+  mpi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin libclang-dev
+      - run: rustup show
+      - run: cargo build --release -p olb-lattice --features mpi --example bench_p2
+      - name: Compare one, two and four processes
+        run: |
+          for n in 1 2 4; do
+            mpirun --oversubscribe -n $n target/release/examples/bench_p2 40 10 > out.$n
+            grep -c '^BITS' out.$n
+            grep '^BITS' out.$n | awk '{print $2, $4}' > bits.$n
+          done
+          cat out.*
+          cmp bits.1 bits.2 && cmp bits.1 bits.4
+      - name: Fetch OpenLB at the pinned commit
+        run: |
+          mkdir -p vendors/openlb && cd vendors/openlb && git init -q
+          git fetch -q --depth 1 https://gitlab.com/openlb/release.git 11b5b76e8c756623efbb815f796849f0f734ab60
+          git checkout -q FETCH_HEAD
+      - name: Benchmark P2 beside OpenLB
+        env: { PRTE_MCA_rmaps_default_mapping_policy: ":oversubscribe", OMPI_MCA_rmaps_base_oversubscribe: "1" }
+        run: lscpu | head -20 && cargo xtask bench P2 64
 
   # Undefined behaviour in the unsafe ring buffer and what is built on it.
   miri:

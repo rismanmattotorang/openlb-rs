@@ -52,6 +52,11 @@ enum Command {
         #[arg(long, short)]
         quiet: bool,
     },
+    /// Fit a Herschel-Bulkley fluid to a rheometer curve and print it for a case file
+    Fit {
+        /// Text file with a shear rate in 1/s and a stress in Pa per line
+        curve: PathBuf,
+    },
     /// Run cases for Studio, the terminal frontend and agents; reachable from this machine only
     Serve {
         /// Port
@@ -175,8 +180,7 @@ async fn interrupted() {
 }
 
 fn read(path: &Path, resolution: Option<usize>) -> Result<Case, Box<dyn Error>> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let case = Case::from_toml(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let case = Case::from_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(match resolution {
         Some(n) => case.with_resolution(n),
         None => case,
@@ -199,6 +203,12 @@ fn summary(r: &Report) {
     );
     println!("residual           {:.3e}", r.residual);
     println!("speed              {:.2} MLUPS", r.mlups);
+    if let Some(share) = r.viscosity_at_bound {
+        println!(
+            "viscosity          at a bound in {:.1} % of the fluid",
+            100.0 * share
+        );
+    }
     if let Some(e) = r.error {
         println!(
             "relative error     L1 {:.3e}  L2 {:.3e}  Linf {:.3e}  ({} samples)",
@@ -222,6 +232,24 @@ fn summary(r: &Report) {
     }
 }
 
+fn fit(path: &Path) -> Result<(), Box<dyn Error>> {
+    let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let text = std::fs::read_to_string(path).map_err(|e| named(&e))?;
+    let samples = olb_cosmo::parse_curve(&text).map_err(|e| named(&e))?;
+    let fit = olb_cosmo::fit_herschel_bulkley(&samples).map_err(|e| named(&e))?;
+    let [low, high] = fit.range;
+    println!(
+        "# {} samples from {low} to {high} 1/s, relative error {:.2} %",
+        samples.len(),
+        100.0 * fit.error
+    );
+    if fit.error > 0.1 {
+        println!("# warning: a Herschel-Bulkley fluid does not describe these samples well");
+    }
+    print!("{}", fit.rheology.to_toml());
+    Ok(())
+}
+
 fn main_or_error() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
         Command::Check { case, resolution } => {
@@ -229,6 +257,7 @@ fn main_or_error() -> Result<(), Box<dyn Error>> {
             println!("{}: {}", case.name(), case.description());
             println!("{}", case.check()?);
         }
+        Command::Fit { curve } => fit(&curve)?,
         Command::Run {
             case,
             resolution,

@@ -11,7 +11,16 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Processes started by `mpirun`, see olb-comm.
+mpi = ["olb-comm/mpi"]
+
+[[example]]
+name = "bench_p2"
+required-features = ["mpi"]
+
 [dependencies]
+olb-comm = { path = "../olb-comm" }
 olb-core = { path = "../olb-core" }
 olb-descriptor = { path = "../olb-descriptor" }
 olb-field = { path = "../olb-field" }
