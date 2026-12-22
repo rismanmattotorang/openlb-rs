@@ -19,3 +19,4 @@ olb-dynamics = { path = "../olb-dynamics" }
 
 [dev-dependencies]
 olb-testkit = { path = "../olb-testkit" }
+naga.workspace = true

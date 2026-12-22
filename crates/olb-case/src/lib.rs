@@ -11,12 +11,15 @@
 #![forbid(unsafe_code)]
 
 mod model;
+mod observe;
 mod preflight;
 mod runner;
 
 pub use model::Case;
+pub use observe::{Frame, Observer, Quantity, Slice};
+pub use olb_functors::{ErrorNorms, Oscillation};
 pub use preflight::Preflight;
-pub use runner::{Options, Progress, Report};
+pub use runner::{Force, Options, Progress, Report};
 
 /// Why a case cannot run or did not finish.
 #[derive(Debug, thiserror::Error)]

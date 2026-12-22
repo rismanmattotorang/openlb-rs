@@ -4,7 +4,7 @@ The method in one sentence: OpenLB is executable truth, so an agent never has to
 
 ## Why this works here
 
-A port has something most software projects lack: a reference program that answers any question about the expected result, bit by bit. Phases 0 to 2 used that as follows.
+A port has something most software projects lack: a reference program that answers any question about the expected result, bit by bit. The port has used that as follows.
 
 1. The oracle (`cargo xtask oracle`) runs unmodified OpenLB code and records inputs, parameters and outputs in `tests/golden/`.
 2. The replay test is written before the implementation and fails.
@@ -55,7 +55,7 @@ The skill `/port-unit` walks through this list.
 5. `cargo xtask gate --quick` while working, `cargo xtask gate` at the end.
 6. Independent review, then commit. The message names the test and the tolerance class.
 
-## What Phases 0 to 2 taught
+## What the first phases taught
 
 | Situation | What helped |
 |---|---|
@@ -65,4 +65,6 @@ The skill `/port-unit` walks through this list.
 | Everything is bitwise equal and the physics is wrong | the oracle is wrong (F11); an analytic test decides |
 | Builds take minutes | a type parameter that reaches too far (F14) |
 | Every test passes and the program is three times slower | a function that was not inlined into its instruction set (F20); run the benchmark, not only the tests |
+| A review reports a defect that the notes call solved | look at the source, not at the notes: the function existed and nothing called it |
+| A speed test fails on a busy machine | do not blame the machine first; here the code did a thousand times too much work |
 | A flow case is off by some per cent | the case, not the kernel: inflow profile, start-up, compressibility (F22 to F24). Refine once and compare |

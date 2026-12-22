@@ -10,7 +10,7 @@ the established open-source C++ framework.
 [![ci](https://github.com/rismanmattotorang/openlb-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/rismanmattotorang/openlb-rs/actions/workflows/ci.yml)
 ![licence](https://img.shields.io/badge/licence-GPL--3.0--or--later-blue)
 ![rust](https://img.shields.io/badge/rust-stable%201.100-orange)
-![phase](https://img.shields.io/badge/phase-2%20of%208%20built-2ea44f)
+![phase](https://img.shields.io/badge/phase-3%20of%208%20built-2ea44f)
 
 [Quick start](#quick-start) · [Evidence](#evidence) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Specification](SPECS.md) · [Paper](paper/openlb-rs.pdf)
 
@@ -37,8 +37,8 @@ AI makes this urgent. Agents can now write numerical code and run simulations by
 | **Verifiable** | 44 complete flow set-ups in 2-D and 3-D match OpenLB bitwise, step by step, down to the force on a curved body. |
 | **Fast** | 1.03 to 1.29 times the speed of OpenLB's own SIMD build on one CPU core at 64³ and 128³ cells, measured side by side ([how](docs/benchmarks.md)). |
 | **Reproducible** | Change the number of threads or blocks, or stop and resume: the result has the same bits. |
-| **Safe** | `unsafe` code lives in two small crates of 17, every block with its reason. Kernels cannot branch on data. Physical units are types. |
-| **Ready for agents** | One command, `cargo xtask gate`, decides whether a change is correct, whoever wrote it. |
+| **Safe** | `unsafe` code lives in two small crates of 20, every block with its reason. Kernels cannot branch on data. Physical units are types. |
+| **Ready for agents** | An agent can plan, check, run and judge a simulation through ten tools, within a budget and with a log of every call. For changes to the code, one command, `cargo xtask gate`, decides whether they are correct. |
 
 This method has already paid off. A test in exact arithmetic showed that OpenLB's own TRT collision with body force applies the wrong force: a standard channel flow comes out 18 % too slow. openlb-rs ships a corrected operator and keeps the original for comparison ([finding F11](SPECS.md#31-findings-from-the-implementation)).
 
@@ -90,6 +90,23 @@ Optional extras: `curved = true` places the wall of a round obstacle where the s
 
 More in [`cases/`](cases): channels with exact solutions, a cylinder with drag, lift and vortex shedding, a backward-facing step, a 3-D cavity, and flow around a sphere with a turbulence model.
 
+### Studio, terminal and agents
+
+```bash
+(cd apps/studio && npm ci && npm run build)     # needs Node.js 22 or later
+./target/release/olb serve --studio apps/studio/dist
+```
+
+Open <http://127.0.0.1:8800>: write or choose a case, check it, run it, watch the flow and the residual, stop and continue. `olb-tui` shows the same runs in a terminal. The server listens on your own machine only; use an SSH tunnel for a remote one.
+
+`olb mcp` offers the same control plane to a language-model agent through the [Model Context Protocol](https://modelcontextprotocol.io). Most agent programs take an entry like this:
+
+```json
+{ "mcpServers": { "openlb-rs": {
+    "command": "/path/to/openlb-rs/target/release/olb",
+    "args": ["mcp", "--cases", "/path/to/openlb-rs/cases", "--data", "/path/to/runs"] } } }
+```
+
 ## Evidence
 
 Every line below comes from a command you can run.
@@ -107,6 +124,8 @@ Every line below comes from a command you can run.
 | Flow behind a step at Re = 200 | reattaches 4.83 step heights behind it (reference 5.0) | `olb run cases/bstep2d.toml` |
 | Speed on one core | 1.03 to 1.29 times OpenLB SIMD | `cargo xtask bench P1 0 64 128` |
 | Threads, blocks and restart do not matter | bitwise | `cargo test -p olb-case` |
+| A run through the server equals a direct one | bitwise | `cargo test -p olb-serve` |
+| An agent sets up, runs and judges a channel flow; what it may not do is refused | scripted agent; not yet tried with a language model | `cargo test -p olb-agent` |
 | Design propositions | 13 of 13 checks pass | `cargo xtask proofs` |
 
 **What the bitwise match covers.** It is measured with OpenLB's own order of boundary operations, which depends on the C++ compiler. Cases run with an order that does not depend on the number of blocks. It equals OpenLB bitwise in simple geometries and can differ slightly where 3-D edges or pressure openings interact.
@@ -115,7 +134,7 @@ Every line below comes from a command you can run.
 
 <p align="center"><sub>Lid-driven cavity at Re = 100, <code>olb run cases/cavity2d.toml</code>. Points: Ghia, Ghia and Shin (1982).</sub></p>
 
-**What we do not claim.** The speed was compared on one processor, one core and one collision model, with the fast kernels, which round differently from OpenLB. The exact kernels, which are the default and carry the bitwise guarantee, reached 0.98 to 1.17 times OpenLB SIMD. There is no GPU, MPI or graphical interface yet. Results are for research use, not for clinical decisions.
+**What we do not claim.** The speed was compared on one processor, one core and one collision model, with the fast kernels, which round differently from OpenLB. The exact kernels, which are the default and carry the bitwise guarantee, reached 0.98 to 1.17 times OpenLB SIMD. There is no GPU or MPI support yet. Results are for research use, not for clinical decisions.
 
 ## How it works
 
@@ -130,7 +149,7 @@ Every line below comes from a command you can run.
                      rationals and kernel tracing
 ```
 
-- **One kernel source, four meanings.** The same collision code runs in f64 and f32, proves conservation in exact fractions, and is traced into a program that openlb-rs turns into optimised CPU kernels when it is built, and into GPU kernels next.
+- **One kernel source, four meanings.** The same collision code runs in f64 and f32, proves conservation in exact fractions, and is traced into a program that openlb-rs turns into optimised CPU kernels when it is built, and into GPU shaders. The shaders are validated and their arithmetic is tested, but they have not run on a GPU yet.
 - **Kernels written by the build.** For the standard 3-D collision the generator needs 175 operations per cell where the formula as written has 584 and OpenLB's own generated kernel has 267. AVX2, AVX-512 or NEON is chosen when the program starts.
 - **Streaming without moving data.** Propagation rotates an index per population. Memory is mapped twice in a row, so that every row of cells stays in one piece.
 - **Layers that hold.** A crate may use only its own layer or below. The gate enforces it.
@@ -154,10 +173,12 @@ The full gate and the benchmark need OpenLB and GCC; [here is how to fetch it](t
 | 0 Foundations | oracle, exact lattices, units, collision models | built |
 | 1 Skeleton | solver, boundaries, cases, command line, restart | built |
 | 2 Kernels | code generation, SIMD, curved walls, lift and drag | built |
-| **3 Portable GPU** | WebGPU backend, control plane, agent interface, Studio | **next** |
-| 4 Production core | MPI, medical and industrial geometry, blood and cream rheology | planned |
-| 5 Intelligence | native CUDA, differentiable simulation, guarded AI field models | planned |
-| 6 to 8 | multiphase, particles, structures, large clusters, research | planned |
+| 3 Control plane | server, agent interface, Studio, terminal view, GPU shader generation | built |
+| **4 Production core** | blood and cream rheology, heat and diffusion, medical geometry, MPI | **next** |
+| 5 Intelligence | differentiable simulation, guarded AI field models, optimisation | planned |
+| 6 Breadth | multiphase, particles, structures, refinement | planned |
+| 7 and 8 | large clusters, research | planned |
+| GPU track | WebGPU and CUDA backends, on their own schedule | waits for hardware |
 
 Each phase ends at a gate with measurable criteria: [SPECS.md, section 13](SPECS.md#13-roadmap-and-gates).
 
@@ -169,7 +190,7 @@ Each phase ends at a gate with measurable criteria: [SPECS.md, section 13](SPECS
 
 ## Contributing
 
-Start with [CLAUDE.md](CLAUDE.md), which holds the rules for people and agents alike, and pick a packet from [SPECS.md, section 13.5](SPECS.md#135-phase-3-work-packets). A pull request is ready when `cargo xtask gate --quick` passes.
+Start with [CLAUDE.md](CLAUDE.md), which holds the rules for people and agents alike, and pick a packet from [SPECS.md, section 13](SPECS.md#13-roadmap-and-gates). A pull request is ready when `cargo xtask gate --quick` passes.
 
 ## Licence and credits
 

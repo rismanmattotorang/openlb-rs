@@ -38,6 +38,18 @@ Gate G2 asks for 0.95 or more in the ratio column. The exact kernels reach 0.98 
 
 An earlier version of the same day read the end of each row first. It reached a ratio of 1.04 to 1.25 in some runs and only 0.85 to 1.05 in others, when other programs used the memory (finding F25). The tables show the corrected version. A run at 256³ was stopped, because the machine was short of memory and had begun to swap.
 
+## V1: planes of a large flow
+
+`cargo test --release -p olb-serve -- --ignored --nocapture`: planes of the speed in a cavity with 256³ cells, from `olb-serve` over HTTP to a client on the same machine, 60 planes in a row per axis. The time to paint them in a browser is not part of it. OpenLB has no counterpart.
+
+| Normal of the plane | Planes per second |
+|---|---:|
+| x | 96 |
+| y | 147 |
+| z | 155 |
+
+Intel Core i3-8100, macOS, 2026-12-23, load average 39 on 4 cores. The target is 30. The first version reached 1 plane per second, because every request searched the whole picture for its lowest and highest value; now that happens once per picture.
+
 ## Arithmetic per cell
 
 `cargo run -p olb-codegen --example operations`. "As written" counts the collision in the source, "exact" after sharing common subexpressions, "fast" after the rearrangement. For comparison, OpenLB's generated kernels need 128 (D2Q9) and 267 (D3Q19) operations for BGK, 210 and 451 for BGK with force, 303 for RLB on D3Q19, and 770 for the forced Smagorinsky model on D3Q27.

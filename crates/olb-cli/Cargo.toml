@@ -12,9 +12,12 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+olb-agent = { path = "../olb-agent" }
 olb-case = { path = "../olb-case" }
+olb-serve = { path = "../olb-serve" }
 clap.workspace = true
 rayon.workspace = true
+tokio.workspace = true
 
 [[bin]]
 name = "olb"

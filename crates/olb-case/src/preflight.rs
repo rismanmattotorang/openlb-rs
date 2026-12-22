@@ -360,6 +360,10 @@ impl Case {
         if !name_ok {
             return invalid("name: use letters, digits, '-' and '_' only");
         }
+        // it becomes the name of files, which most systems limit to 255 bytes
+        if self.name.len() > 100 {
+            return invalid("name: at most 100 characters");
+        }
         if self.domain.size.len() != dim {
             return invalid(format!(
                 "domain.size: a {dim}-dimensional lattice needs {dim} values"
@@ -537,7 +541,7 @@ impl Case {
         Ok(())
     }
 
-    /// Upper bound of the memory for one lattice, bytes.
+    /// Upper bound of the memory for the lattice and the history of the force, bytes.
     fn memory_estimate(&self, c: &UnitConverter) -> f64 {
         let cells: f64 = (self.domain.size.iter())
             .map(|l| l / c.dx().si() + 2.0)
@@ -547,11 +551,21 @@ impl Case {
         } else {
             8
         };
+        // two numbers per step, in a list that may be half empty
+        let force = if self.force.is_some() {
+            32.0 * self.steps(c) as f64
+        } else {
+            0.0
+        };
         // populations, then statistics, materials, dynamics and prescribed fields
-        cells * (self.q() * scalar + 40 + 7 * scalar) as f64
+        cells * (self.q() * scalar + 40 + 7 * scalar) as f64 + force
     }
 
     fn validate_obstacles(&self) -> Result<(), CaseError> {
+        // each one is compared with every cell; larger bodies belong into a geometry file
+        if self.obstacle.len() > 256 {
+            return invalid("obstacle: at most 256");
+        }
         for (k, o) in self.obstacle.iter().enumerate() {
             let finite = |v: &[f64; 3]| v.iter().all(|x| x.is_finite());
             let positive = |r: f64| r.is_finite() && r > 0.0;

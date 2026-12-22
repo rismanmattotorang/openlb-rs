@@ -3,7 +3,9 @@
 #![forbid(unsafe_code)]
 
 use clap::{Parser, Subcommand};
+use olb_agent::{Agent, Budget};
 use olb_case::{Case, Options, Progress, Report};
+use olb_serve::{Client, Limits, Service, Studio, http};
 use std::error::Error;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -50,6 +52,126 @@ enum Command {
         #[arg(long, short)]
         quiet: bool,
     },
+    /// Run cases for Studio, the terminal frontend and agents; reachable from this machine only
+    Serve {
+        /// Port
+        #[arg(long, default_value_t = 8800)]
+        port: u16,
+        /// Built web frontend (apps/studio/dist)
+        #[arg(long)]
+        studio: Option<PathBuf>,
+        #[command(flatten)]
+        service: ServiceOptions,
+    },
+    /// Offer the control server to a language-model agent (MCP over standard input and output)
+    Mcp {
+        /// Use the server on this port instead of starting one
+        #[arg(long)]
+        port: Option<u16>,
+        /// Cell updates that the agent may spend in this session
+        #[arg(long, default_value_t = Budget::default().cell_updates)]
+        budget: f64,
+        /// Runs that the agent may start in this session
+        #[arg(long, default_value_t = Budget::default().runs)]
+        runs: usize,
+        #[command(flatten)]
+        service: ServiceOptions,
+    },
+}
+
+#[derive(clap::Args)]
+struct ServiceOptions {
+    /// Directory for the runs
+    #[arg(long, default_value = "runs")]
+    data: PathBuf,
+    /// Directory with ready-made cases
+    #[arg(long, default_value = "cases")]
+    cases: PathBuf,
+    /// Memory limit of one run, GiB
+    #[arg(long, default_value_t = Limits::default().memory_gib)]
+    max_memory: f64,
+    /// Time limit of one run, hours
+    #[arg(long, default_value_t = 24.0)]
+    max_hours: f64,
+    /// Threads of a run [default: all cores]
+    #[arg(long)]
+    threads: Option<NonZeroUsize>,
+}
+
+impl ServiceOptions {
+    fn start(&self) -> Result<Service, Box<dyn Error>> {
+        let mut limits = Limits {
+            memory_gib: self.max_memory,
+            wall_time: std::time::Duration::try_from_secs_f64(self.max_hours * 3600.0)?,
+            ..Limits::default()
+        };
+        if let Some(n) = self.threads {
+            limits.threads = n.get();
+        }
+        let cases = self.cases.is_dir().then_some(self.cases.as_path());
+        Ok(Service::new(&self.data, cases, limits)?)
+    }
+}
+
+/// Answer an agent on standard input and output until it leaves.
+fn mcp(port: Option<u16>, budget: Budget, o: &ServiceOptions) -> Result<(), Box<dyn Error>> {
+    // the runtime must outlive the session
+    let runtime = tokio::runtime::Runtime::new()?;
+    let mut own = None;
+    let port = match port {
+        Some(port) => port,
+        None => {
+            let service = o.start()?;
+            own = Some(service.clone());
+            let (send, receive) = std::sync::mpsc::channel();
+            let ready = move |a: std::net::SocketAddr| {
+                let _ = send.send(a.port());
+            };
+            runtime.spawn(async move {
+                let end = interrupted();
+                let result = http::serve(service, Studio::default(), 0, ready, end).await;
+                // the main thread waits for input that may never come
+                std::process::exit(i32::from(result.is_err()))
+            });
+            receive
+                .recv()
+                .map_err(|_| "the control server did not start")?
+        }
+    };
+    std::fs::create_dir_all(&o.data)?;
+    let path = o.data.join("agent.jsonl");
+    let log = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(&path)?;
+    // standard output belongs to the protocol
+    eprintln!(
+        "olb mcp: control server on port {port}, log in {}",
+        path.display()
+    );
+    let mut agent = Agent::new(Client::new(port), budget, log);
+    let result = agent.serve(std::io::stdin().lock(), std::io::stdout().lock());
+    // the runs of a server of its own end with the session; they can be continued later
+    if let Some(service) = own {
+        service.finish();
+    }
+    Ok(result?)
+}
+
+/// Ctrl+C, or the polite signal of a process manager.
+async fn interrupted() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn read(path: &Path, resolution: Option<usize>) -> Result<Case, Box<dyn Error>> {
@@ -145,6 +267,38 @@ fn main_or_error() -> Result<(), Box<dyn Error>> {
             let report = pool.install(|| case.run(&options, &mut progress))?;
             summary(&report);
         }
+        Command::Serve {
+            port,
+            studio,
+            service,
+        } => {
+            let studio = studio.map_or(Ok(Studio::default()), |dir| Studio::from_dir(&dir))?;
+            let ready = |a| {
+                println!(
+                    "control server on http://{a} (Ctrl+C ends it and stops its runs with a checkpoint)"
+                )
+            };
+            tokio::runtime::Runtime::new()?.block_on(http::serve(
+                service.start()?,
+                studio,
+                port,
+                ready,
+                interrupted(),
+            ))?;
+        }
+        Command::Mcp {
+            port,
+            budget,
+            runs,
+            service,
+        } => mcp(
+            port,
+            Budget {
+                cell_updates: budget,
+                runs,
+            },
+            &service,
+        )?,
     }
     Ok(())
 }

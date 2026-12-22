@@ -13,8 +13,9 @@
 
 mod emit;
 mod optimise;
+pub mod wgsl;
 
-pub use emit::{Count, body};
+pub use emit::{Count, Dialect, body};
 pub use optimise::optimise;
 
 use olb_cell::{LocalCell, Params};
@@ -54,7 +55,7 @@ fn method<K: Collision<Expr>, D: NavierStokes>(name: &str, fast: bool) -> String
     let mut inputs: Vec<String> = (0..D::Q).map(|i| format!("f[{i}]")).collect();
     inputs.extend((0..3).map(|d| format!("force[{d}]")));
     inputs.extend(["omega", "smagorinsky", "magic", "average_rho"].map(|n| format!("p.{n}")));
-    let (body, out) = body(&p, &inputs, fast);
+    let (body, out) = body(&p, &inputs, fast, Dialect::Rust);
     let count = Count::of(&p);
     let mut s = String::new();
     let _ = writeln!(s, "    // {count:?}");
@@ -79,6 +80,8 @@ fn method<K: Collision<Expr>, D: NavierStokes>(name: &str, fast: bool) -> String
 }
 
 /// Call `f` with every collision operator the generator knows, as a type and as text.
+#[macro_export]
+#[doc(hidden)]
 macro_rules! for_each_model {
     ($f:ident, $($arg:tt)*) => {
         $f!(Bgk, "Bgk", $($arg)*);

@@ -6,3 +6,6 @@
 /runs/
 *.log
 .claude/settings.local.json
+
+/apps/studio/node_modules/
+/apps/studio/dist/

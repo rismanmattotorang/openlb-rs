@@ -301,6 +301,12 @@ impl Case {
         self.numerics.resolution = cells;
         self
     }
+    /// The same case, refused by the check if it needs more memory than this. A stricter
+    /// limit in the file stays in force.
+    pub fn with_memory_limit(mut self, gib: f64) -> Self {
+        self.run.max_memory_gib = self.run.max_memory_gib.min(gib);
+        self
+    }
     /// Everything that a checkpoint must have in common with the run that loads it.
     pub(crate) fn fingerprint(&self) -> u64 {
         olb_io::fingerprint(&format!(

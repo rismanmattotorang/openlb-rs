@@ -10,7 +10,7 @@ openlb-rs is a Rust port of the OpenLB lattice Boltzmann framework, maintained b
 | `crates/olb-*` | the workspace (layers L0–L5, `SPECS.md` §4) | a crate depends only on its own layer or below |
 | `xtask/`, `oracle/` | automation; C++ programs that record golden data from OpenLB | recorders use unmodified OpenLB |
 | `docs/` | agent strategy, benchmarks | every number names its command |
-| `apps/studio` | (Phase 3) Tauri 2 + React + Nivo + vtk.js | talks to `olb-serve` only; holds no simulation state |
+| `apps/studio` | web frontend: React + Nivo; `npm ci && npm run build` | talks to `olb-serve` only; holds no simulation state |
 | `cases/` | ported examples and domain cases | one case per upstream example, same name |
 | `proofs/` | machine checks of the design propositions | must pass in CI |
 | `paper/` | LaTeX report | build with `tectonic` |
@@ -27,6 +27,7 @@ cargo xtask oracle record <f>    # record golden data for units that contain <f>
 cargo xtask oracle verify        # record again and compare with tests/golden
 cargo xtask bench P1             # A/B benchmark against OpenLB
 cargo run --release --bin olb -- run cases/cavity2d.toml
+cargo run --release --bin olb -- serve --studio apps/studio/dist
 cd paper && tectonic openlb-rs.tex
 ```
 
@@ -67,11 +68,12 @@ The skill `/port-unit` and the roles in `.claude/agents/` follow these steps; `d
 
 ## Current state
 
-Phases 0 to 2 are implemented. Next is Phase 3; its work packets are in `SPECS.md` §13.5. Before touching the time step or a boundary, read the findings in `SPECS.md` §3.1, above all F3 to F8 (exchange, operator order, initial state), F20 (inlining in SIMD code) and F11 (upstream's forced TRT is wrong; `Guo<Trt>` reproduces it, `ForcedTrt` is correct).
+Phases 0 to 3 are implemented. Next is Phase 4 (`SPECS.md` §13.1). The CPU comes first: GPU work is a separate track (§13.6) that needs hardware, and nothing in it counts as done before it has run on a device. Before touching the time step or a boundary, read the findings in `SPECS.md` §3.1, above all F3 to F8 (exchange, operator order, initial state), F20 (inlining in SIMD code) and F11 (upstream's forced TRT is wrong; `Guo<Trt>` reproduces it, `ForcedTrt` is correct).
 
 - `Order::Upstream` exists for bitwise comparison with OpenLB. Everything else uses `Order::Deterministic`.
 - A new collision model needs its plain form in `collision.rs`, a fast form in `fast.rs` with the equality test in `tests/properties.rs`, and an entry in `for_each_model!` of `olb-codegen`. The kernels follow from that.
 - Changes to `olb-platform-simd`, `olb-kernels` or the time loop: run `cargo xtask bench P1` before and after.
+- `olb-serve` owns the runs. Studio, `olb-tui` and `olb-agent` are clients of it; a new function goes into the server first. An agent tool must never accept a path or a command.
 - Do not make `SuperLattice` generic over the collision model again: compile time grows with every model (F14).
 
 ## Related systems

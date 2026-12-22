@@ -173,7 +173,7 @@ A crate may depend only on crates in its own layer or below. `cargo xtask check-
 
 ### 4.2 Workspace
 
-Implemented in Phases 0 to 2: `olb-core`, `olb-descriptor`, `olb-cell`, `olb-vmem`, `olb-codegen`, `olb-kernels`, `olb-platform-simd`, `olb-field`, `olb-dynamics`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`, plus `olb-testkit` (golden files and random numbers for tests; a dev-dependency only). The rest is planned.
+Implemented in Phases 0 to 3: `olb-core`, `olb-descriptor`, `olb-cell`, `olb-vmem`, `olb-codegen`, `olb-kernels`, `olb-platform-simd`, `olb-field`, `olb-dynamics`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`, `olb-serve`, `olb-agent`, `olb-tui`, plus `olb-testkit` (golden files and random numbers for tests; a dev-dependency only). The rest is planned.
 
 ```
 openlb-rs/
@@ -188,7 +188,7 @@ openlb-rs/
 │  ├─ olb-kernels        the emitted kernels, generated at build time
 │  ├─ olb-platform-cpu   reserved; scalar code is a level of olb-platform-simd
 │  ├─ olb-platform-simd  UNSAFE: AVX2, AVX-512, NEON and scalar, chosen at run time
-│  ├─ olb-platform-wgpu  UNSAFE-free GPU backend, WGSL emitter   (wgpu, naga)
+│  ├─ olb-platform-wgpu  GPU backend without unsafe code         (wgpu)
 │  ├─ olb-platform-cuda  UNSAFE: CUDA C emitter, NVRTC           (cudarc)
 │  ├─ olb-platform-ffi   UNSAFE: OpenLB C++ kernels (HIP, SYCL) and oracle shims
 │  ├─ olb-lattice        BlockLattice, SuperLattice, step DAG, executor
@@ -204,12 +204,12 @@ openlb-rs/
 │  ├─ olb-ml             FieldModel trait, guard, backends (smiley, ort)
 │  ├─ olb-data           dataset writers, provenance, manifests
 │  ├─ olb-bio, olb-cosmo domain packs
-│  ├─ olb-agent          MCP server (rmcp), policy and budget engine
+│  ├─ olb-agent          MCP server: tools, budget, log
 │  ├─ olb-serve          control-plane server (axum, tokio)
 │  ├─ olb-tui            terminal frontend (ratatui, crossterm)
 │  ├─ olb-viz            native viewer (eframe/egui + wgpu)
 │  └─ olb-cli            `olb` binary
-├─ apps/studio/          Tauri 2 shell + React 19 frontend (Nivo, vtk.js)
+├─ apps/studio/          React 19 frontend (Nivo); planned: vtk.js, Tauri 2 shell
 ├─ cases/                ported OpenLB examples and domain cases
 ├─ proofs/               machine checks for Section 3
 ├─ paper/                technical report (LaTeX, PDF)
@@ -261,7 +261,7 @@ pub trait PostStreamOperator<R: Float, D: Descriptor>: Send + Sync {
 }
 ```
 
-`SuperLattice<R, D>` is generic over the scalar and the lattice only. The bulk collision operator is passed to `SuperLattice::new` and stored behind a private trait with one virtual call per row of cells (F14). Boundary cells use a table of dynamics chosen per cell. `Backend { level, fast }` selects the instruction set and the kernel version of that row; `olb-platform-simd` runs it. The `Platform` trait of v1.0, which also has to cover column storage and halo exchange on a device, is designed in Phase 3 with the wgpu backend.
+`SuperLattice<R, D>` is generic over the scalar and the lattice only. The bulk collision operator is passed to `SuperLattice::new` and stored behind a private trait with one virtual call per row of cells (F14). Boundary cells use a table of dynamics chosen per cell. `Backend { level, fast }` selects the instruction set and the kernel version of that row; `olb-platform-simd` runs it. The `Platform` trait of v1.0, which also has to cover column storage and halo exchange on a device, is designed together with the first device backend (Section 5.1).
 
 Stable Rust only. `generic_const_exprs`, `portable_simd`, `autodiff` and `gpu_offload` are unstable as of Rust 1.100 and are not used; descriptor-sized arrays come from the associated type `Pops<R>`.
 
@@ -282,9 +282,9 @@ collide (bulk rows, then cells with other dynamics)
 
 1. **Trace.** `Dynamics::collide` is instantiated with `R = Expr` on a symbolic cell. A model that branches on data does not compile because `Expr` does not implement `PartialOrd` into `bool`; it must use `select`.
 2. **Optimise.** Value numbering plus the identities that hold bit by bit for finite numbers, signed zeros included (Prop. 10). *Exact* mode applies this to the collision as written, *fast* mode to the arrangement in `olb_dynamics::fast`, and there it also fuses products and sums (F19).
-3. **Emit.** Rust source, generic over a scalar or a SIMD register, written by the build script of `olb-kernels`. Planned: WGSL (naga-validated) and CUDA C (NVRTC at run time).
+3. **Emit.** Rust source, generic over a scalar or a SIMD register, written by the build script of `olb-kernels`; and WGSL, `olb_codegen::wgsl::shader`, for a GPU backend. Planned: CUDA C (NVRTC at run time).
 4. **Cache.** Cargo caches build-time kernels. Kernels compiled at run time will need a key: hash(SSA, backend, precision, access template version).
-5. **Verify.** Each emitted kernel is compared with the traced reference on random cells: bitwise in exact mode on CPU, within T1′ otherwise.
+5. **Verify.** Each emitted kernel is compared with the traced reference on random cells: bitwise in exact mode on CPU, within T1′ otherwise. WGSL needs no GPU for this: naga validates every shader, and a test interprets its statements in `f32` and compares them with the kernel.
 
 OpenLB's generated `*.cse.h` files are not translated. They serve as an expression-count reference for the optimiser.
 
@@ -380,9 +380,20 @@ pub trait FieldModel: Send {
 | R4 Closure | learned sub-grid or wall model as a `Dynamics` combination rule | Mach and relaxation guard each step; classical fallback |
 | R5 Surrogate | model answers a query without simulation | must carry an R2 error estimate for the regime |
 
-### 7.3 Agent tools (`olb-agent`, MCP through `rmcp`)
+### 7.3 Agent tools (`olb-agent`, `olb mcp`)
 
-`list_cases`, `create_case`, `validate_case`, `estimate_cost`, `suggest_resolution`, `submit`, `status`, `steer`, `checkpoint`, `fork`, `post_process`, `compare_to_reference`, `register_model`, `export_dataset`, `gradient`. All tools take and return the JSON schema generated from `olb-case` with `schemars`. Policy: budgets, allow-listed paths and model bundles, no code loading, audit log. Text found in geometry or case files is data and never reaches the model as an instruction.
+The Model Context Protocol over standard input and output, one JSON message per line. The server is written by hand: it needs three requests (`initialize`, `tools/list`, `tools/call`), and `rmcp` would bring an asynchronous runtime and macros for them.
+
+| Tool | Purpose |
+|---|---|
+| `list_cases`, `read_case` | ready-made cases to start from |
+| `check_case`, `suggest_resolution` | errors, warnings, dimensionless numbers and cost, without a run; five grids compared |
+| `submit_run`, `list_runs`, `run_status`, `wait_for_run`, `stop_run` | runs; `parent` continues a run or branches off it |
+| `sample_flow` | at most 24 × 24 values on a plane, short enough for a language model |
+
+Policy. The agent is a client of the control plane and can do no more than Studio can. It names cases and runs, never paths or commands; unknown arguments are refused. The limits of the server hold for each run, and a budget of runs and cell updates holds for the session. The cost of a run is charged when it starts, and stopping does not refund it. Every call becomes one line in `agent.jsonl`; when the log cannot be written the session ends. Texts in case files are declared to the model as data; the protection is that no tool can do harm, not that the model obeys.
+
+Planned with their crates: `register_model`, `export_dataset`, `gradient`.
 
 ---
 
@@ -390,19 +401,36 @@ pub trait FieldModel: Send {
 
 ### 8.1 Control plane (`olb-serve`)
 
-One process owns runs. Interfaces: REST for commands, WebSocket for event streams (residuals, forces, throughput, device utilisation) and binary field frames, MCP for agents. Frontends are stateless clients; closing one never stops a run.
+One process owns the runs; `olb serve` starts it. Frontends are stateless clients, and closing one never stops a run. When the server ends (Ctrl+C or SIGTERM), its runs stop with a checkpoint and can be continued. `olb mcp` without `--port` has a server of its own, which ends with the session of the agent. One run computes at a time and uses all cores; others wait in a queue.
+
+| Request | Answer |
+|---|---|
+| `GET /api/cases`, `GET /api/cases/{name}` | ready-made cases |
+| `POST /api/check` | what `olb check` prints |
+| `POST /api/runs` | starts a run from the text of a case, optionally with another resolution or the end of a `parent` run |
+| `GET /api/runs`, `GET /api/runs/{id}` | state, progress, report |
+| `GET /api/runs/{id}/history` | at most 2000 samples of the residual and the forces |
+| `GET /api/runs/{id}/slice` | one plane as `f32`: six words (width, height, planes, step, lowest, highest value), then the values; NaN is solid |
+| `GET /api/runs/{id}/files/{name}` | fields, checkpoint, case |
+| `POST /api/runs/{id}/stop` | ends a run at the next step and writes its checkpoint |
+| `GET /api/events` (WebSocket) | a message whenever a run makes progress |
+
+- **Same numbers.** A run started here has the bits of `olb run`: the time loop only shows its state to an `Observer`. The copy for the pictures is thinned out to a fixed number of cells.
+- **Limits.** Memory (including the history of a force), cell updates, time and queue length are set by whoever starts the server. At most two checks compute at a time. A case file can lower them and not raise them.
+- **Reach.** The server listens on 127.0.0.1 and has no accounts, so remote use goes through an SSH tunnel. It refuses requests whose `Host` is not local, whose `Origin` is another server, local or not, or that a browser marks as caused by another site (`Sec-Fetch-Site`); otherwise any web page open on the same machine could start runs.
+- **Persistence.** Each run has a directory with its case, state and results. After a restart, finished runs are listed again and can be continued. Several servers may share a directory; each lists the runs that were there when it started. The pictures of the last four runs stay in memory.
 
 ### 8.2 Frontends
 
 | Frontend | Stack | Purpose |
 |---|---|---|
-| Studio (desktop and web) | Tauri 2.13, React 19, Nivo 0.99 (charts), vtk.js 38 (3-D), TypeScript | case authoring, run control, dashboards, results, model registry |
-| TUI | Ratatui 0.30, crossterm | cluster and SSH sessions: run list, live residual sparkline, device table, logs |
-| Native viewer | eframe/egui 0.38 + custom wgpu renderer | large local fields; shares the GPU device with the solver |
+| Studio (`apps/studio`) | React 19, Nivo 0.99 (charts), TypeScript; planned: vtk.js 38 (3-D), Tauri 2.13 shell | case authoring, run control, charts, planes of the flow |
+| TUI (`olb-tui`) | Ratatui 0.30 | SSH sessions: run list, facts, residual, stop |
+| Native viewer (GPU track) | eframe/egui 0.38 + custom wgpu renderer | large local fields; shares the GPU device with the solver |
 
-Studio is served both inside the Tauri shell and by `olb-serve` to a browser, so the same build works on a workstation and against a remote cluster.
+`olb serve --studio apps/studio/dist` serves Studio to a browser, on the same machine or through a tunnel. A Tauri shell would show the same build in its own window; it adds no function and is left for later.
 
-**Nivo.** Nivo is adopted for dashboards (line, bar, heat map, scatter, parallel coordinates). It has had no release since May 2025; series above 10⁴ points are decimated server-side, and Apache ECharts is the named fallback if Nivo becomes unmaintained.
+**Nivo.** Nivo is adopted for dashboards (line, bar, heat map, scatter, parallel coordinates). It has had no release since May 2025; the server thins series to 2000 points, and Apache ECharts is the named fallback if Nivo becomes unmaintained.
 
 ### 8.3 Visualisation
 
@@ -416,7 +444,7 @@ Studio is served both inside the Tauri shell and by `olb-serve` to a browser, so
 
 Selection rationale: vtk.js is the only maintained browser library built for volumetric scientific data and it reads the VTI files `olb-io` writes; `react-vtk-js` is not used because it requires React 18. For native use, a wgpu renderer is the only option that reads solver buffers without a copy. deck.gl, regl, Bevy and kiss3d were evaluated and rejected (geospatial focus, unmaintained, engine overhead, insufficient features).
 
-Field transport to the browser: the server down-samples to a level-of-detail pyramid and sends f16 chunks over WebSocket; full-resolution data stays in Zarr.
+Field transport to the browser: the server keeps one thinned copy of the flow per run and sends single planes of it as `f32`. Studio paints them on a canvas. Full-resolution data stays in the VTI files.
 
 ---
 
@@ -464,7 +492,15 @@ Each pack ships cases, parameter libraries, functors and report templates; it ad
 | toml | 1.2 | MIT/Apache-2.0 | case files (`olb-case`) |
 | thiserror | 2.0 | MIT/Apache-2.0 | error types |
 | clap | 4.6 | MIT/Apache-2.0 | command line (`olb-cli`) |
+| axum | 0.8 | MIT | HTTP and WebSocket (`olb-serve`) |
+| tokio | 1.55 | MIT | runtime of axum |
+| tokio-util | 0.7 | MIT | files as a stream of pieces |
+| serde_json | 1.0 | MIT/Apache-2.0 | control plane and agent messages |
+| ratatui | 0.30 | MIT | terminal frontend (`olb-tui`) |
+| naga | 31.0 | MIT/Apache-2.0 | validates shaders; tests of `olb-codegen` only |
 | rustix | 1.1 | Apache-2.0 WITH LLVM-exception, Apache-2.0 or MIT | memory mapping (`olb-vmem`); processor time in the benchmark |
+
+Studio (`apps/studio`, built with npm, no part of the Rust build): react 19.3 (MIT), @nivo/line 0.99 (MIT); to build it, vite 8.4 (MIT), @vitejs/plugin-react 6.4 (MIT) and typescript 7.1 (Apache-2.0).
 
 Versions observed on 2026-12-20. "Vendored" means a shallow clone exists in `vendors/` for reference.
 
@@ -486,7 +522,7 @@ Versions observed on 2026-12-20. "Vendored" means a shallow clone exists in `ven
 | Config | serde, quick-xml, clap, schemars | current | permissive | case files, CLI, schema | |
 | Inference | ort; Smiley Core | 2.0-rc; 0.1 | MIT/Apache-2.0; Apache-2.0 | field and language models | smiley ✓ |
 | ML framework | Burn | 0.22 | MIT/Apache-2.0 | native training, reference | ✓ |
-| Agents | rmcp | 3.16 | Apache-2.0 | MCP server | ✓ |
+| Agents | rmcp | 3.16 | Apache-2.0 | not adopted (Section 7.3) | ✓ |
 | Server | axum, tokio | 0.8 | MIT | control plane | |
 | Desktop | Tauri | 2.13 | MIT/Apache-2.0 | shell | ✓ |
 | Charts | Nivo | 0.99 | MIT | dashboards | ✓ |
@@ -519,7 +555,7 @@ Versions observed on 2026-12-20. "Vendored" means a shallow clone exists in `ven
 | Tier | Content |
 |---|---|
 | 0 Skeleton | D2Q9, D3Q19; f32, f64; BGK, TRT, Smagorinsky BGK, Guo forcing; bounce-back, periodic, local and interpolated velocity and pressure; indicators; single and multi-block shared memory; VTI; checkpoint; `poiseuille2d/3d`, `cavity2d/3d`, `cylinder2d`, `tgv3d` |
-| 1 Production core | STL and mask voxelisation, load balancer, MPI, SIMD, wgpu; MRT, HRR, Carreau–Yasuda, Casson, power-law, porous; D3Q27, D2Q5, D3Q7; advection–diffusion; `aorta3d`, `aneurysm3d`, `nozzle3d`, `venturi3d`, `bstep`; control plane, Studio, TUI; `olb-agent`; Zarr |
+| 1 Production core | STL and mask voxelisation, load balancer, MPI, SIMD; MRT, HRR, Carreau–Yasuda, Casson, power-law, porous; D3Q27, D2Q5, D3Q7; advection–diffusion; `aorta3d`, `aneurysm3d`, `nozzle3d`, `venturi3d`, `bstep`; control plane, Studio, TUI; `olb-agent`; Zarr |
 | 2 Breadth | CUDA native; Shan–Chen, free energy, free surface, particles, FSI, refinement, AD and optimisation, UQ; domain packs complete; `olb-ml` with guard |
 | 3 Scale and long tail | HIP and SYCL through FFI, multi-node GPU scaling, remaining examples |
 | 4 Research | StableHLO emitter, `cuda-oxide`, Smiley Core field plane |
@@ -602,12 +638,15 @@ Phases are ordered by dependency and closed by gates, not by dates. The week est
 | 0 Foundations | workspace, CI, oracle, `olb-core`, `olb-descriptor`, `olb-cell`, `olb-dynamics` | **G0**, below | **implemented** |
 | 1 Skeleton | `olb-field`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`; shared-memory blocks | **G1**, below | **implemented** |
 | 2 Kernels | `olb-codegen` (exact, then fast), SIMD, `olb-vmem`, load balancer; Bouzidi walls and force evaluation | **G2**, below | **implemented** |
-| 3 Portable GPU and control plane | wgpu backend, `olb-serve`, `olb-agent`, Studio, TUI | **G3** ≥ 0.8× OpenLB CUDA f32 on the same NVIDIA device through wgpu, or the measured gap is documented and native CUDA is pulled forward; A1, V1 pass | next |
-| 4 Production core | MPI, Tier 1 models, STL and masks, first `olb-bio` and `olb-cosmo` cases, Zarr, `olb-viz` | **G4** H1–H4, B1–B3 pass; P2 efficiency within 5 % of OpenLB | |
-| 5 Native GPU and intelligence | CUDA native, `olb-ad`, `olb-ml` with guard, `olb-data`, Smiley Core language plane | **G5** ≥ 0.95× OpenLB CUDA; M1–M4, A2–A5 pass | |
-| 6 Breadth | multiphase, free surface, particles, FSI, refinement, UQ, optimisation; packs complete | **G6** remaining H, B, C cases pass | |
-| 7 Scale | HIP and SYCL through FFI, multi-node scaling | **G7** scaling within 5 % of OpenLB on available hardware | |
-| 8 Research | StableHLO emitter, Smiley Core field plane, `cuda-oxide` | per item | |
+| 3 Control plane | `olb-serve`, `olb-agent`, `olb-tui`, Studio; WGSL emitter validated without a GPU | **G3**, below | **implemented** |
+| 4 Production core | generalised Newtonian fluids, advection–diffusion and heat, STL and mask geometry, MPI, first `olb-bio` and `olb-cosmo` cases, Zarr | **G4** H4, H6, B1, B5, C7, C10 pass; P2 on one machine next to OpenLB | next |
+| 5 Intelligence | `olb-ad`, `olb-data`, `olb-ml` with guard, `olb-opt`, Smiley Core language plane | **G5** M1–M5, A2, A4 pass | |
+| 6 Breadth | multiphase, free surface, particles, FSI, refinement, uncertainty; packs complete | **G6** remaining H, B, C cases pass | |
+| 7 Scale | multi-node scaling | **G7** scaling within 5 % of OpenLB; needs a cluster | deferred |
+| 8 Research | StableHLO emitter, Smiley Core field plane | per item | |
+| GPU track | wgpu backend, CUDA native, HIP and SYCL through FFI, native viewer | T1′ across backends; ≥ 0.8× OpenLB CUDA f32 through wgpu, ≥ 0.95× native; needs hardware (O4) | deferred |
+
+The project has no GPU for development at present (O4), so the CPU comes first. The GPU work is a track of its own that can start after any phase, and nothing in Phases 4 to 6 may depend on it. **Everything in the GPU track is unverified until it has run on a device**; a shader that validates is not a backend that works.
 
 A gate that fails triggers its pre-agreed alternative (Section 14), not a schedule slip.
 
@@ -649,20 +688,37 @@ A gate that fails triggers its pre-agreed alternative (Section 14), not a schedu
 
 Two of the four instruction sets have run: AVX2 on the reference machine and NEON in CI. The machine that measured P1 was not idle (see `docs/benchmarks.md`).
 
-### 13.5 Phase 3 work packets
+### 13.5 Gate G3
+
+| Criterion | Evidence |
+|---|---|
+| A run started over the network has the bits of `olb run`; stop, continue and restart work | `olb-serve`: `tests/server.rs` |
+| A1 with a scripted agent: it finds a case, changes it, checks it, compares grids, runs two of them and sees second-order convergence, using nothing but the tools | `olb-agent`: `tests/agent.rs` |
+| A3 paths, unknown tools and arguments, and runs over budget are refused and logged | same |
+| The end of the server saves every run; two servers can share a directory | `olb-serve`: `tests/server.rs` |
+| Requests from foreign web pages are refused | `olb-serve`: `src/http.rs` |
+| Every model on every lattice has a valid shader; interpreted on the CPU, its statements read the right populations, give the numbers of the kernel and write them back | `olb-codegen`: `tests/wgsl.rs` |
+| V1 plane of a 256³ flow at ≥ 30 per second | `docs/benchmarks.md` |
+| P1 as in G2 | `cargo xtask bench P1` |
+
+**Open.** A1 with a real language model has not been tried. V1 covers planes; an isosurface in the browser needs vtk.js and is not built.
+
+### 13.6 GPU track
 
 | Packet | Content | Done when |
 |---|---|---|
-| 3.1 Device seam | `Platform` trait: columns, row kernel, halo exchange, operators; the CPU path moves behind it | gate G2 still passes, P1 unchanged within 2 % |
-| 3.2 WGSL emitter | statement printer over the SSA of `olb-codegen`, validated by naga | every model and lattice validates; f32 results of a software adapter in T1′ |
-| 3.3 `olb-platform-wgpu` | buffers with an offset per population, collision, streaming, bounce-back, local and Bouzidi walls | cross-backend lock-step T1′ on the set-ups of G1; C1, C4, C5 pass on the GPU |
-| 3.4 GPU benchmark | P1 against OpenLB CUDA f32 on one NVIDIA device; Apple and AMD for information | G3 throughput, or the measured gap and a decision on native CUDA. Needs hardware (O4) |
-| 3.5 `olb-serve` | REST and WebSocket: submit, watch, stop, fetch fields; budget per run | a run started over the network has the bits of `olb run` |
-| 3.6 `olb-agent` | MCP server over `olb-serve`: check, run, compare; policy and provenance | A1: a zero-shot case set-up passes `check` and its reference |
-| 3.7 Terminal and Studio | `olb-tui`; Tauri shell with charts and slices | V1: 256³ slice at ≥ 30 frames per second |
-| 3.8 Gate | independent review, P1, A1, V1 | G3 |
+| G.1 Device seam | `Platform` trait: column storage, collision, halo exchange, operators; the CPU path moves behind it | gate G2 still passes, P1 unchanged within 2 % |
+| G.2 `olb-platform-wgpu` | buffers and offsets as `olb_codegen::wgsl` expects them, streaming, bounce-back, local and Bouzidi walls | cross-backend lock-step T1′ on the set-ups of G1; C1, C4, C5 pass on the GPU |
+| G.3 GPU benchmark | P1 against OpenLB CUDA f32 on one NVIDIA device; Apple and AMD for information | throughput, or the measured gap and a decision on native CUDA |
+| G.4 Native CUDA | CUDA C as a further `Dialect` of the emitter, `olb-platform-cuda` | ≥ 0.95× OpenLB CUDA |
 
-Order: 3.1 first. Then 3.2 to 3.4 and 3.5 to 3.7 are two independent tracks.
+What the CPU code already provides for this track:
+
+- A collision model is written once. `olb-codegen` turns it into any language that `Dialect` knows; a new one is a printer of about ten expressions.
+- Kernels have no data-dependent branches, and populations are cyclic columns with one offset each. Streaming on a device is therefore a change of `Q` integers in the uniform block.
+- `SuperLattice` is not generic over the collision model and calls it once per row (F14), so the seam is one private trait.
+- Boundary operators declare what they read, which is what a device needs for its halo exchange.
+- Frontends see the solver only through the control plane.
 
 ---
 
@@ -670,7 +726,7 @@ Order: 3.1 first. Then 3.2 to 3.4 and 3.5 to 3.7 are two independent tracks.
 
 | ID | Risk | Likelihood | Impact | Mitigation and alternative |
 |---|---|---|---|---|
-| R1 | wgpu compute throughput below target (bounds checks, no virtual-memory ring) | Medium | High | measured at G3; CUDA native pulled forward; FFI to OpenLB CUDA as fallback |
+| R1 | wgpu compute throughput below target (bounds checks, no virtual-memory ring) | Medium | High | measured first in the GPU track (packet G.3); CUDA native pulled forward; FFI to OpenLB CUDA as fallback |
 | R2 | Numerical drift introduced during AI-assisted translation | Medium | Very high | T1 bitwise tests, lock-step, hold-out cases, independent review |
 | R3 | Monomorphisation compile time | High | Medium | occurred in Phase 1 (F14); solved by one virtual call per row of cells. With all kernels a release build of `olb` takes about three minutes on four busy cores |
 | R4 | Smiley Core field plane not available | Medium | Medium | `ort` backend behind the same trait from the start |
@@ -689,7 +745,7 @@ Order: 3.1 first. Then 3.2 to 3.4 and 3.5 to 3.7 are two independent tracks.
 | O1 | Licence of openlb-rs | GPL-3.0-or-later; the repository carries this licence, the legal sign-off is still open | Legal |
 | O2 | Field plane: build in Smiley Core or keep `ort` | specify now, decide at G5 on measured need | Maintainers |
 | O3 | CUDA native before or after the control plane | after, unless G3 fails | Architect |
-| O4 | Hardware for gates G5 and G7 | reserve one NVIDIA node early; G7 is conditional on access | Management |
+| O4 | Hardware for the GPU track and gate G7 | reserve one NVIDIA node early; G7 is conditional on access | Management |
 | O6 | Report F11 (forced TRT) to the OpenLB developers | yes, with the rational-arithmetic proof | Maintainers |
 | O7 | Report F17 (distance to circle and sphere) to the OpenLB developers | yes | Maintainers |
 | O5 | Regulatory positioning of `olb-bio` | research use only until a quality system exists | Management |

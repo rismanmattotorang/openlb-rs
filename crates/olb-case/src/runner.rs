@@ -2,6 +2,7 @@
 //! The time loop.
 
 use crate::model::{Lattice, Method, Model, Obstacle, Optimiser, Precision, Profile, Reference};
+use crate::observe::{Frame, Listener, Observer};
 use crate::preflight::{FIRST_OPENING, FLUID, Setup, WALL};
 use crate::{Case, CaseError};
 use olb_boundary::{Bouzidi, set_boundary, set_bulk};
@@ -83,6 +84,8 @@ pub struct Report {
     pub steps: u64,
     /// Did the residual reach the requested value?
     pub converged: bool,
+    /// Did the observer end the run?
+    pub stopped: bool,
     /// Relative change of the kinetic energy over the last interval.
     pub residual: f64,
     /// Relative error against the reference of the case.
@@ -102,8 +105,13 @@ pub struct Report {
 
 impl Case {
     /// Run the case. `progress` is called once per interval.
-    // Not generic over the callback: otherwise every caller would compile all kernels again.
     pub fn run(&self, o: &Options, p: &mut dyn FnMut(&Progress)) -> Result<Report, CaseError> {
+        self.observe(o, &mut Listener(p))
+    }
+
+    /// Run the case with an observer, who may look at the flow and end the run.
+    // Not generic over the observer: otherwise every caller would compile all kernels again.
+    pub fn observe(&self, o: &Options, p: &mut dyn Observer) -> Result<Report, CaseError> {
         match self.precision {
             Precision::F64 => self.with_lattice::<f64>(o, p),
             Precision::F32 => self.with_lattice::<f32>(o, p),
@@ -113,7 +121,7 @@ impl Case {
     fn with_lattice<R: SimdFloat>(
         &self,
         o: &Options,
-        p: &mut dyn FnMut(&Progress),
+        p: &mut dyn Observer,
     ) -> Result<Report, CaseError> {
         match self.lattice {
             Lattice::D2Q9 => self.simulate::<R, D2Q9>(o, p),
@@ -261,7 +269,7 @@ impl Case {
     fn simulate<R: SimdFloat, D: CompiledLattice>(
         &self,
         o: &Options,
-        progress: &mut dyn FnMut(&Progress),
+        observer: &mut dyn Observer,
     ) -> Result<Report, CaseError> {
         let s = self.setup(o.blocks)?;
         let mut lattice = self.build::<R, D>(&s)?;
@@ -300,7 +308,12 @@ impl Case {
             .max(1) as u64;
         let (first, start) = (lattice.steps(), Instant::now());
         let (mut residual, mut converged) = (f64::INFINITY, false);
+        let mut stopped = false;
         while lattice.steps() < steps && !converged {
+            if observer.stop() {
+                stopped = true;
+                break;
+            }
             let now = lattice.steps();
             if now > 0 && now <= last_change && now.is_multiple_of(every) {
                 self.set_inflow(&s, &mut lattice, now);
@@ -329,7 +342,7 @@ impl Case {
                 let steady = lattice.steps() > last_change;
                 converged = steady && self.run.residual.is_some_and(|e| residual < e);
             }
-            progress(&Progress {
+            observer.progress(&Progress {
                 step: lattice.steps(),
                 steps,
                 average_rho: t.average_rho,
@@ -337,6 +350,12 @@ impl Case {
                 residual,
                 force: measure(&lattice),
             });
+            if observer.wants_frame() {
+                observer.frame(self.frame(&s, &lattice, observer.frame_cells()));
+            }
+        }
+        if observer.frame_cells() > 0 {
+            observer.frame(self.frame(&s, &lattice, observer.frame_cells()));
         }
         let elapsed = start.elapsed();
         let updates = lattice.statistics().cells as f64 * (lattice.steps() - first) as f64;
@@ -356,6 +375,7 @@ impl Case {
         Ok(Report {
             steps: lattice.steps(),
             converged,
+            stopped,
             residual,
             error: self.error(&s, &lattice),
             force: measure(&lattice)
@@ -420,6 +440,47 @@ impl Case {
         let last = u.windows(2).rposition(|w| w[0].1 < 0.0 && w[1].1 >= 0.0)?;
         let ((x0, u0), (x1, u1)) = (u[last], u[last + 1]);
         Some((x0 - u0 * (x1 - x0) / (u1 - u0) - end) / (origin[1] + size[1]))
+    }
+
+    /// The flow on at most `cells` points.
+    fn frame<R: SimdFloat, D: CompiledLattice>(
+        &self,
+        s: &Setup,
+        lattice: &SuperLattice<R, D>,
+        cells: usize,
+    ) -> Frame {
+        let (g, c) = (s.geometry.grid(), &s.converter);
+        let points = |n: usize| g.size().map(|l| l.div_ceil(n));
+        let every = (1..).find(|&n| points(n).iter().product::<usize>() <= cells.max(1));
+        let every = every.unwrap_or(1);
+        let size = points(every);
+        let (mut velocity, mut pressure) = (Vec::new(), Vec::new());
+        for r in (0..size[2]).flat_map(|z| {
+            (0..size[1])
+                .flat_map(move |y| (0..size[0]).map(move |x| [x, y, z].map(|v| (v * every) as i32)))
+        }) {
+            let m = s.geometry.get(r);
+            let open = (FIRST_OPENING..FIRST_OPENING + self.opening.len() as u16).contains(&m);
+            if m == FLUID || open {
+                let (rho, u) = lattice.rho_u(r);
+                velocity.push(u.map(|u| c.phys_velocity(u.to_f64()).si() as f32));
+                pressure.push(c.pressure_from_density(rho.to_f64()).si() as f32);
+            } else {
+                velocity.push([0.0; 3]);
+                pressure.push(f32::NAN);
+            }
+        }
+        Frame {
+            step: lattice.steps(),
+            time: lattice.steps() as f64 * c.dt().si(),
+            size,
+            spacing: g.dx().si() * every as f64,
+            origin: g.origin().si(),
+            velocity,
+            pressure,
+            ranges: Default::default(),
+        }
+        .with_ranges()
     }
 
     fn write_image<R: SimdFloat, D: CompiledLattice>(

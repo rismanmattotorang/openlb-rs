@@ -11,10 +11,16 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/rismanmattotorang/openlb-rs"
 
 [workspace.dependencies]
+axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4.6", features = ["derive"] }
+naga = { version = "31.0", features = ["wgsl-in"] }
+ratatui = "0.30"
 rayon = "1.12"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 thiserror = "2.0"
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "fs"] }
+tokio-util = { version = "0.7", features = ["io"] }
 toml = "1.2"
 
 [workspace.lints.rust]

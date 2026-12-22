@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Rust source for an optimised kernel.
+//! Source text for an optimised kernel.
 
 use crate::optimise::operands;
 use olb_core::trace::{Op, Program};
@@ -75,9 +75,58 @@ fn fusions(p: &Program) -> Vec<Option<u32>> {
     fused
 }
 
+/// Language of the emitted statements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialect {
+    /// Rust, generic over the register type `V`.
+    Rust,
+    /// WebGPU shading language, `f32`.
+    Wgsl,
+}
+
+impl Dialect {
+    fn constant(self, n: i64, d: i64) -> String {
+        match self {
+            Self::Rust => format!("V::from_ratio({n}, {d})"),
+            // the same rounding as `from_ratio` of `f32`
+            Self::Wgsl => format!("{:?}f", <f32 as olb_core::Real>::from_ratio(n, d)),
+        }
+    }
+    fn fused(self, x: &str, y: &str, z: &str) -> String {
+        match self {
+            Self::Rust if x.starts_with('-') => format!("({x}).mul_add({y}, {z})"),
+            Self::Rust => format!("{x}.mul_add({y}, {z})"),
+            Self::Wgsl => format!("fma({x}, {y}, {z})"),
+        }
+    }
+    fn sqrt(self, x: &str) -> String {
+        match self {
+            Self::Rust => format!("{x}.sqrt()"),
+            Self::Wgsl => format!("sqrt({x})"),
+        }
+    }
+    fn less(self, x: &str, y: &str) -> String {
+        match self {
+            Self::Rust => format!("{x}.lt({y})"),
+            Self::Wgsl => format!("{x} < {y}"),
+        }
+    }
+    fn select(self, mask: &str, yes: &str, no: &str) -> String {
+        match self {
+            Self::Rust => format!("V::select({mask}, {yes}, {no})"),
+            Self::Wgsl => format!("select({no}, {yes}, {mask})"),
+        }
+    }
+}
+
 /// Body of a kernel: `let` statements that turn the names in `inputs` into the returned
 /// output expressions. With `fuse`, products and sums become fused multiply-adds.
-pub fn body(p: &Program, inputs: &[String], fuse: bool) -> (String, Vec<String>) {
+pub fn body(
+    p: &Program,
+    inputs: &[String],
+    fuse: bool,
+    language: Dialect,
+) -> (String, Vec<String>) {
     let fused = if fuse {
         fusions(p)
     } else {
@@ -99,33 +148,31 @@ pub fn body(p: &Program, inputs: &[String], fuse: bool) -> (String, Vec<String>)
         }
         let factors = |m: u32| match p.ops[m as usize] {
             Op::Mul(a, b) => (name(a), name(b)),
-            _ => (name(m), "V::one()".into()),
+            _ => (name(m), language.constant(1, 1)),
         };
         let e = match (op, fused[k]) {
             (Op::Add(a, b), Some(m)) => {
                 let (x, y) = factors(m);
-                format!("{x}.mul_add({y}, {})", name(if a == m { b } else { a }))
+                language.fused(&x, &y, &name(if a == m { b } else { a }))
             }
             (Op::Sub(a, b), Some(m)) if a == m => {
                 let (x, y) = factors(m);
-                format!("{x}.mul_add({y}, -{})", name(b))
+                language.fused(&x, &y, &format!("-{}", name(b)))
             }
             (Op::Sub(a, _), Some(m)) => {
                 let (x, y) = factors(m);
-                format!("(-{x}).mul_add({y}, {})", name(a))
+                language.fused(&format!("-{x}"), &y, &name(a))
             }
             (Op::Input(_), _) => continue,
-            (Op::Const(n, d), _) => format!("V::from_ratio({n}, {d})"),
+            (Op::Const(n, d), _) => language.constant(n, d),
             (Op::Add(a, b), None) => format!("{} + {}", name(a), name(b)),
             (Op::Sub(a, b), None) => format!("{} - {}", name(a), name(b)),
             (Op::Mul(a, b), _) => format!("{} * {}", name(a), name(b)),
             (Op::Div(a, b), _) => format!("{} / {}", name(a), name(b)),
             (Op::Neg(a), _) => format!("-{}", name(a)),
-            (Op::Sqrt(a), _) => format!("{}.sqrt()", name(a)),
-            (Op::Lt(a, b), _) => format!("{}.lt({})", name(a), name(b)),
-            (Op::Select(m, a, b), _) => {
-                format!("V::select({}, {}, {})", name(m), name(a), name(b))
-            }
+            (Op::Sqrt(a), _) => language.sqrt(&name(a)),
+            (Op::Lt(a, b), _) => language.less(&name(a), &name(b)),
+            (Op::Select(m, a, b), _) => language.select(&name(m), &name(a), &name(b)),
         };
         let _ = writeln!(s, "        let x{k} = {e};");
     }
