@@ -2,13 +2,28 @@
 //! P1, the counterpart of `oracle/bench_p1.cpp`: closed box, D3Q19 BGK, bounce-back walls,
 //! one block, one thread. Run it through `cargo xtask bench P1`.
 use olb_cell::Params;
-use olb_core::Float;
 use olb_descriptor::D3Q19;
 use olb_dynamics::Bgk;
-use olb_lattice::{BlockSpec, DynamicsId, LatticeSpec, SuperLattice};
-use std::time::Instant;
+use olb_lattice::{Backend, BlockSpec, DynamicsId, LatticeSpec, SimdFloat, SuperLattice};
 
-fn bench<R: Float>(n: usize, steps: usize) -> Result<(), Box<dyn std::error::Error>> {
+/// Processor time of this process in seconds, as `std::clock` of the counterpart.
+#[cfg(unix)]
+fn seconds() -> f64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
+    t.tv_sec as f64 + t.tv_nsec as f64 * 1e-9
+}
+#[cfg(not(unix))]
+fn seconds() -> f64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0.0, |t| t.as_secs_f64())
+}
+
+fn bench<R: SimdFloat>(
+    n: usize,
+    steps: usize,
+    fast: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let block = BlockSpec {
         origin: [0; 3],
         size: [n; 3],
@@ -28,22 +43,28 @@ fn bench<R: Float>(n: usize, steps: usize) -> Result<(), Box<dyn std::error::Err
             DynamicsId::BULK
         })
     });
+    l.backend.fast = fast;
     l.define_equilibrium(|_| (R::one(), [R::zero(); 3]));
     (0..5).for_each(|_| l.step());
     let mut best = 0.0f64;
     for _ in 0..3 {
-        let start = Instant::now();
+        let start = seconds();
         (0..steps).for_each(|_| l.step());
-        let seconds = start.elapsed().as_secs_f64();
+        let seconds = seconds() - start;
         best = best.max((n * n * n * steps) as f64 / seconds / 1e6);
     }
-    println!("RESULT openlb-rs {} {n} {steps} {best:.3}", R::NAME);
+    let mode = if fast { "fast" } else { "exact" };
+    println!("RESULT openlb-rs-{mode} {} {n} {steps} {best:.3}", R::NAME);
     Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = |k: usize, default: usize| std::env::args().nth(k).map_or(Ok(default), |a| a.parse());
     let (n, steps) = (arg(1, 64)?, arg(2, 20)?);
-    bench::<f64>(n, steps)?;
-    bench::<f32>(n, steps)
+    eprintln!("{:?}", Backend::default().level);
+    for fast in [false, true] {
+        bench::<f64>(n, steps, fast)?;
+        bench::<f32>(n, steps, fast)?;
+    }
+    Ok(())
 }

@@ -11,6 +11,8 @@ mod statistics;
 mod super_lattice;
 
 pub use layout::{BlockSpec, LatticeSpec};
+pub use olb_kernels::{CompiledLattice, Kernels};
+pub use olb_platform_simd::{Backend, Level, SimdFloat};
 pub use statistics::Statistics;
 pub use super_lattice::{DynamicsId, LatticeError, SuperLattice};
 
@@ -45,6 +47,10 @@ pub trait CellDynamics<R: Float, D: Descriptor>: Send + Sync {
 pub trait Neighbourhood<R: Float, D: Descriptor> {
     /// The cell at an offset from the operator's cell.
     fn cell(&self, offset: [i32; 3]) -> LocalCell<R, D>;
+    /// One population at an offset.
+    fn population(&self, offset: [i32; 3], i: usize) -> R;
+    /// Position of the operator's cell in the global grid.
+    fn position(&self) -> [i32; 3];
     /// Density and velocity at an offset, as defined by the dynamics of that cell.
     fn rho_u(&self, offset: [i32; 3]) -> (R, [R; 3]);
 }

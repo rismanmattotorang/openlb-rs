@@ -11,6 +11,7 @@
 
 pub mod collision;
 pub mod equilibrium;
+pub mod fast;
 pub mod momenta;
 
 pub use collision::{

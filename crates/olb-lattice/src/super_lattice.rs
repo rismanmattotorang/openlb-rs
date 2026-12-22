@@ -10,6 +10,8 @@ use olb_core::Float;
 use olb_descriptor::NavierStokes;
 use olb_dynamics::Collision;
 use olb_dynamics::equilibrium::second_order_all;
+use olb_kernels::Kernels;
+use olb_platform_simd::{Backend, SimdFloat};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
@@ -34,8 +36,8 @@ impl DynamicsId {
 /// Why a lattice cannot be built.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum LatticeError {
-    /// The blocks do not cover every cell exactly once.
-    #[error("the blocks do not tile the grid")]
+    /// A block leaves the grid or overlaps another one.
+    #[error("the blocks overlap or leave the grid")]
     Tiling,
     /// The grid does not fit the lattice dimension.
     #[error("a grid of {0:?} cells does not fit a {1}-dimensional lattice")]
@@ -81,7 +83,7 @@ struct Plan {
 pub struct SuperLattice<R: Float, D: NavierStokes> {
     spec: LatticeSpec,
     blocks: Vec<Block<R, D>>,
-    /// Block of every global cell.
+    /// Block of every global cell; `u32::MAX` where the grid holds none.
     owner: Vec<u32>,
     bulk: Box<dyn BulkKernel<R, D>>,
     table: Table<R, D>,
@@ -90,17 +92,19 @@ pub struct SuperLattice<R: Float, D: NavierStokes> {
     pub params: Params<R>,
     /// Evaluation order of order-dependent operations.
     pub order: Order,
+    /// Version of the bulk kernel and the instruction set that runs it.
+    pub backend: Backend,
     statistics: Statistics,
     steps: u64,
 }
 
 impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
     /// A lattice at rest. Its bulk cells will collide with `K`; no cell has dynamics yet.
-    pub fn new<K: Collision<R>>(
-        _bulk: K,
-        spec: LatticeSpec,
-        params: Params<R>,
-    ) -> Result<Self, LatticeError> {
+    pub fn new<K>(_bulk: K, spec: LatticeSpec, params: Params<R>) -> Result<Self, LatticeError>
+    where
+        R: SimdFloat,
+        K: Collision<R> + Kernels<D>,
+    {
         if (D::D == 2 && spec.size[2] != 1) || spec.size.contains(&0) {
             return Err(LatticeError::Dimension(spec.size, D::D));
         }
@@ -117,9 +121,6 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
             }
             blocks.push(Block::new(layout));
         }
-        if owner.contains(&u32::MAX) {
-            return Err(LatticeError::Tiling);
-        }
         Ok(Self {
             spec,
             blocks,
@@ -129,6 +130,7 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
             plan: None,
             params,
             order: Order::default(),
+            backend: Backend::default(),
             statistics: Statistics::default(),
             steps: 0,
         })
@@ -228,8 +230,10 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
     /// Set the body force per unit mass in lattice units.
     pub fn define_force(&mut self, f: impl Fn([i32; 3]) -> [R; 3]) {
         self.for_all(|b, cell, r| {
-            b.force.resize(b.kind.len(), [R::zero(); 3]);
-            b.force[cell] = f(r);
+            for (axis, v) in b.force.iter_mut().zip(f(r)).take(D::D) {
+                axis.resize(b.kind.len(), R::zero());
+                axis[cell] = v;
+            }
         });
     }
 
@@ -260,12 +264,18 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
     fn locate(&self, r: [i32; 3]) -> Option<(usize, usize)> {
         let g = self.spec.wrap(r)?;
         let b = self.owner[self.spec.index(g)] as usize;
-        Some((b, self.blocks[b].layout.index(g)?))
+        Some((b, self.blocks.get(b)?.layout.index(g)?))
     }
 
     /// Populations of a cell as deviations `f − t`; `None` outside the domain.
     pub fn populations(&self, r: [i32; 3]) -> Option<D::Pops<R>> {
         self.locate(r).map(|(b, c)| self.blocks[b].pops(c))
+    }
+
+    /// One population of a cell; `None` outside the domain.
+    pub fn population(&self, r: [i32; 3], i: usize) -> Option<R> {
+        self.locate(r)
+            .map(|(b, c)| self.blocks[b].columns[i].get(c))
     }
 
     /// Overwrite the populations of a cell; no effect outside the domain.
@@ -400,10 +410,11 @@ impl<R: Float, D: NavierStokes> SuperLattice<R, D> {
             self.params.average_rho = R::from_f64(self.statistics.average_rho);
         }
         let (params, bulk, table) = (self.params, &*self.bulk, &self.table);
+        let backend = self.backend;
 
         self.blocks
             .par_iter_mut()
-            .for_each(|b| b.collide(&params, bulk, table, statistics));
+            .for_each(|b| b.collide(backend, &params, bulk, table, statistics));
 
         let blocks = &self.blocks;
         let halos: Vec<Vec<R>> = plan

@@ -25,6 +25,7 @@ const LAYERS: &[(u8, &[&str])] = &[
             "olb-lattice",
             "olb-comm",
             "olb-codegen",
+            "olb-kernels",
             "olb-platform-cpu",
             "olb-platform-simd",
             "olb-platform-wgpu",

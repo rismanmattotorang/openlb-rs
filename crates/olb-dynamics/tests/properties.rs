@@ -94,6 +94,78 @@ fn upstream_forced_trt_applies_the_wrong_force() {
     assert_eq!(gain, [Rational::from_ratio(59, 72); 3]);
 }
 
+/// The fast form of an operator equals the plain one in exact arithmetic.
+fn fast_is_equal<K: Collision<Rational>, D: NavierStokes>() {
+    let mut rng = Rng(23);
+    let mut draw = |n: i64| (rng.next_u64() % (2 * n as u64 + 1)) as i64 - n;
+    for k in 1..6 {
+        // the density is two, not one: a missing factor of the density must show
+        let mut pops: Vec<i64> = (0..D::Q).map(|_| draw(2)).collect();
+        pops[0] += 12 - pops.iter().sum::<i64>();
+        let mut a = LocalCell::<Rational, D>::new(D::pops(|i| Rational::from_ratio(pops[i], 12)));
+        let z = if D::D == 3 { draw(3) } else { 0 };
+        a.force = [draw(3), draw(3), z].map(|n| Rational::from_ratio(n, 4));
+        let mut b = a;
+        let mut p = Params::new(Rational::from_ratio(k, 3));
+        p.average_rho = Rational::from_ratio(3, 4);
+        let x = K::collide::<D, _, _>(Bulk, &mut a, &mut { p });
+        let y = K::fast::<D, _>(&mut b, &mut p);
+        let what = format!("{} on {}", K::NAME, D::NAME);
+        assert_eq!(a.pops.as_ref(), b.pops.as_ref(), "{what}");
+        assert_eq!((x.rho, x.u_sqr), (y.rho, y.u_sqr), "{what}");
+    }
+}
+
+#[test]
+fn fast_forms_are_exact_rearrangements() {
+    fn all<D: NavierStokes>() {
+        fast_is_equal::<Bgk, D>();
+        fast_is_equal::<ConstRhoBgk, D>();
+        fast_is_equal::<Trt, D>();
+        fast_is_equal::<Rlb, D>();
+        fast_is_equal::<Guo<Bgk>, D>();
+        fast_is_equal::<Guo<Trt>, D>();
+        fast_is_equal::<ForcedTrt, D>();
+    }
+    all::<D2Q9>();
+    all::<D3Q15>();
+    all::<D3Q19>();
+    all::<D3Q27>();
+}
+
+/// The Smagorinsky operators take square roots, so they are compared in floating point.
+#[test]
+fn fast_smagorinsky_agrees_to_rounding() {
+    fn check<K: Collision<f64>, D: NavierStokes>() {
+        let mut rng = Rng(29);
+        for _ in 0..100 {
+            let mut a = LocalCell::<f64, D>::new(D::pops(|_| rng.range(-0.02, 0.02)));
+            a.force = [0, 1, 2].map(|d| {
+                if d < D::D {
+                    rng.range(-0.01, 0.01)
+                } else {
+                    0.0
+                }
+            });
+            let mut b = a;
+            let mut p = Params::new(rng.range(0.6, 1.95));
+            K::collide::<D, _, _>(Bulk, &mut a, &mut { p });
+            K::fast::<D, _>(&mut b, &mut p);
+            for (x, y) in a.pops.as_ref().iter().zip(b.pops.as_ref()) {
+                assert!((x - y).abs() < 1e-15, "{} on {}: {x} {y}", K::NAME, D::NAME);
+            }
+        }
+    }
+    fn all<D: NavierStokes>() {
+        check::<SmagorinskyBgk, D>();
+        check::<Guo<SmagorinskyBgk>, D>();
+    }
+    all::<D2Q9>();
+    all::<D3Q15>();
+    all::<D3Q19>();
+    all::<D3Q27>();
+}
+
 fn unpack<R: Real, D: Descriptor>(x: &[R]) -> (LocalCell<R, D>, Params<R>) {
     let mut c = LocalCell::new(D::pops(|i| x[i]));
     let q = D::Q;

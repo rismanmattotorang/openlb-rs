@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Tracing scalar: running a kernel on [`Expr`] records it as straight-line SSA.
 //!
-//! In Phase 1 this proves that every kernel is traceable and gives exact operation
-//! counts. In Phase 2 `olb-codegen` optimises and emits the recorded program.
+//! `olb-codegen` optimises and emits the recorded program.
 
 use crate::real::{Real, Sqrt};
 use std::cell::RefCell;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 /// One SSA statement; operands are indices of earlier statements.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
     /// Input number `n`.
     Input(u32),

@@ -31,6 +31,12 @@ pub trait Real:
     /// `a` where the mask holds, `b` elsewhere. Both sides are evaluated.
     fn select(mask: Self::Mask, a: Self, b: Self) -> Self;
 
+    /// `self * b + c`, with one rounding on SIMD hardware that has the instruction and with
+    /// two everywhere else. Only kernels in fast mode use it.
+    #[inline(always)]
+    fn mul_add(self, b: Self, c: Self) -> Self {
+        self * b + c
+    }
     /// The integer `v`.
     #[inline(always)]
     fn int(v: i64) -> Self {

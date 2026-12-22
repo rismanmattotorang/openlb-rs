@@ -5,13 +5,15 @@
 //! number names a boundary or a solid.
 #![forbid(unsafe_code)]
 
-pub mod decomposition;
+pub mod balance;
+mod decomposition;
 pub mod indicator;
 pub mod material;
 pub mod normal;
 
+pub use balance::Assignment;
 pub use decomposition::{Cuboid, CuboidDecomposition, DecompositionError};
-pub use indicator::{Indicator, Point, Shape};
+pub use indicator::{Indicator, Point, Shape, Surface};
 pub use material::SuperGeometry;
 pub use normal::{BoundaryType, discrete_normal};
 

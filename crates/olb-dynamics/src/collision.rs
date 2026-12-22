@@ -7,6 +7,8 @@
 //! Upstream: src/dynamics/{collision,collisionLES,forcing,dynamics}.h @ 11b5b76e
 
 use crate::equilibrium::{from_pi, norm_sqr, regularized, second_order_all};
+use crate::fast;
+use crate::momenta::Bulk;
 use crate::momenta::{Forced, Momenta};
 use olb_cell::{Cell, CellStatistic, Params};
 use olb_core::{Real, Sqrt};
@@ -30,6 +32,13 @@ pub trait Collision<R: Real>: Copy + Default + Send + Sync + 'static {
         cell: &mut C,
         p: &mut Params<R>,
     ) -> CellStatistic<R>;
+
+    /// The same operator on a bulk cell, written for few operations: equal in exact
+    /// arithmetic, different in rounding. The kernel generator uses it in fast mode.
+    #[inline(always)]
+    fn fast<D: NavierStokes, C: Cell<R, D>>(cell: &mut C, p: &mut Params<R>) -> CellStatistic<R> {
+        Self::collide::<D, _, C>(Bulk, cell, p)
+    }
 
     /// Macroscopic density and velocity as this operator defines them.
     #[inline(always)]
@@ -84,6 +93,10 @@ impl<R: Real> Collision<R> for Bgk {
         }
         stat
     }
+    #[inline(always)]
+    fn fast<D: NavierStokes, C: Cell<R, D>>(cell: &mut C, p: &mut Params<R>) -> CellStatistic<R> {
+        fast::bgk::<R, D, C>(cell, p.omega)
+    }
 }
 
 /// BGK that rescales the density towards a global average of one.
@@ -112,6 +125,10 @@ impl<R: Real> Collision<R> for ConstRhoBgk {
             rho: stat.rho + delta,
             u_sqr: stat.u_sqr,
         }
+    }
+    #[inline(always)]
+    fn fast<D: NavierStokes, C: Cell<R, D>>(cell: &mut C, p: &mut Params<R>) -> CellStatistic<R> {
+        fast::const_rho_bgk::<R, D, C>(cell, p)
     }
 }
 
@@ -146,6 +163,10 @@ impl<R: Real> Collision<R> for Trt {
         }
         stat
     }
+    #[inline(always)]
+    fn fast<D: NavierStokes, C: Cell<R, D>>(cell: &mut C, p: &mut Params<R>) -> CellStatistic<R> {
+        fast::trt::<R, D, C>(cell, p.omega, odd_omega(p))
+    }
 }
 
 /// Regularised BGK (Latt and Chopard).
@@ -170,6 +191,10 @@ impl<R: Real> Collision<R> for Rlb {
             cell.set_pop(i + D::Q / 2, eq.as_ref()[i + D::Q / 2] + neq);
         }
         stat
+    }
+    #[inline(always)]
+    fn fast<D: NavierStokes, C: Cell<R, D>>(cell: &mut C, p: &mut Params<R>) -> CellStatistic<R> {
+        fast::rlb::<R, D, C>(cell, p.omega)
     }
 }
 
@@ -198,6 +223,10 @@ impl<R: Sqrt> Collision<R> for SmagorinskyBgk {
         p.omega = R::one() / (tau + eddy);
         Bgk::collide::<D, M, C>(momenta, cell, p)
     }
+    #[inline(always)]
+    fn fast<D: NavierStokes, C: Cell<R, D>>(cell: &mut C, p: &mut Params<R>) -> CellStatistic<R> {
+        fast::smagorinsky_bgk::<R, D, C>(cell, p)
+    }
 }
 
 /// Body force after Guo, Zheng and Shi around any collision operator.
@@ -205,7 +234,7 @@ impl<R: Sqrt> Collision<R> for SmagorinskyBgk {
 pub struct Guo<K>(pub K);
 
 macro_rules! guo {
-    ($scalar:ident, $inner:ty, $name:literal) => {
+    ($scalar:ident, $inner:ty, $name:literal, $fast:expr) => {
         impl<R: $scalar> Collision<R> for Guo<$inner> {
             const NAME: &'static str = $name;
             const FORCED: bool = true;
@@ -223,6 +252,13 @@ macro_rules! guo {
                     rho,
                     u_sqr: norm_sqr::<R, D>(&u),
                 }
+            }
+            #[inline(always)]
+            fn fast<D: NavierStokes, C: Cell<R, D>>(
+                cell: &mut C,
+                p: &mut Params<R>,
+            ) -> CellStatistic<R> {
+                $fast(cell, p)
             }
             #[inline(always)]
             fn rho_u<D: NavierStokes, M: Momenta<R, D>, C: Cell<R, D>>(
@@ -243,9 +279,18 @@ macro_rules! guo {
         }
     };
 }
-guo!(Real, Bgk, "forced_bgk");
-guo!(Real, Trt, "forced_trt");
-guo!(Sqrt, SmagorinskyBgk, "smagorinsky_forced_bgk");
+guo!(Real, Bgk, "forced_bgk", |cell, p: &mut Params<R>| {
+    fast::forced_bgk::<R, D, C>(cell, p.omega)
+});
+guo!(Real, Trt, "forced_trt", |cell, p: &mut Params<R>| {
+    fast::forced_trt::<R, D, C>(cell, p.omega, odd_omega(p), p.omega)
+});
+guo!(
+    Sqrt,
+    SmagorinskyBgk,
+    "smagorinsky_forced_bgk",
+    |cell, p: &mut Params<R>| fast::smagorinsky_forced_bgk::<R, D, C>(cell, p)
+);
 
 #[inline(always)]
 fn add_force<R: Real, D: Descriptor, C: Cell<R, D>>(cell: &mut C, rho: R, u: &[R; 3], omega: R) {
@@ -317,6 +362,10 @@ impl<R: Real> Collision<R> for ForcedTrt {
         let forced = Forced(momenta);
         let (rho, u) = Momenta::<R, D>::rho_u(&forced, cell);
         Momenta::<R, D>::stress(&forced, cell, rho, &u)
+    }
+    #[inline(always)]
+    fn fast<D: NavierStokes, C: Cell<R, D>>(cell: &mut C, p: &mut Params<R>) -> CellStatistic<R> {
+        fast::forced_trt::<R, D, C>(cell, p.omega, odd_omega(p), odd_omega(p))
     }
 }
 

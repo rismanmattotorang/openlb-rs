@@ -83,6 +83,18 @@ fn summary(r: &Report) {
             e.l1, e.l2, e.linf, e.samples
         );
     }
+    if let Some(f) = &r.force {
+        println!("drag, lift         {:.4}  {:.5}", f.drag, f.lift);
+        if let (Some(o), Some(drag)) = (&f.oscillation, f.max_drag) {
+            println!(
+                "oscillation        drag max {drag:.4}  lift {:.4} to {:.4}  Strouhal {:.4}  (observed since step {})",
+                o.min, o.max, o.frequency, f.since
+            );
+        }
+    }
+    if let Some(x) = r.reattachment {
+        println!("reattachment       {x:.3} step heights behind the step");
+    }
     for f in &r.files {
         println!("wrote              {}", f.display());
     }
@@ -124,6 +136,9 @@ fn main_or_error() -> Result<(), Box<dyn Error>> {
                         "step {:>8} / {}   density {:.6}   max velocity {:.5}   residual {:.3e}",
                         p.step, p.steps, p.average_rho, p.max_u, p.residual
                     );
+                    if let Some([drag, lift]) = p.force {
+                        println!("{:>14}drag {drag:.5}   lift {lift:.5}", "");
+                    }
                 }
             };
             // inside the pool, so that a single thread needs no hand-over between threads

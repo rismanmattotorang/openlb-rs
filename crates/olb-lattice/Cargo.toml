@@ -17,5 +17,10 @@ olb-descriptor = { path = "../olb-descriptor" }
 olb-field = { path = "../olb-field" }
 olb-cell = { path = "../olb-cell" }
 olb-dynamics = { path = "../olb-dynamics" }
+olb-kernels = { path = "../olb-kernels" }
+olb-platform-simd = { path = "../olb-platform-simd" }
 rayon.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["time"] }

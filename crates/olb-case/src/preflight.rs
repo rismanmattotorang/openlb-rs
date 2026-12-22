@@ -3,11 +3,12 @@
 
 use crate::model::{Case, Face, Method, Model, Obstacle, Opening, Precision, Profile, Reference};
 use crate::{CaseError, invalid};
-use olb_boundary::{Boundary, check_boundary};
+use olb_boundary::{Boundary, Bouzidi, check_boundary};
 use olb_core::UnitConverter;
 use olb_core::units::{Density, Length, Pressure, Velocity, Viscosity};
 use olb_descriptor::{D2Q9, D3Q19, D3Q27, Descriptor};
-use olb_geometry::{CuboidDecomposition, Point, Shape, SuperGeometry};
+use olb_geometry::{CuboidDecomposition, Indicator, Point, Shape, SuperGeometry};
+use olb_lattice::LatticeSpec;
 use std::fmt;
 
 /// Material numbers that the runner uses.
@@ -32,6 +33,8 @@ pub struct Preflight {
     pub mach: f64,
     /// Cells of the grid.
     pub cells: usize,
+    /// Cells in blocks; blocks outside the model are not stored.
+    pub stored_cells: usize,
     /// Cells that hold fluid.
     pub fluid_cells: usize,
     /// Time steps until the end of the run.
@@ -55,8 +58,8 @@ impl fmt::Display for Preflight {
         writeln!(f, "domain             {x:.6} x {y:.6} x {z:.6} m")?;
         writeln!(
             f,
-            "cells              {} ({} fluid)",
-            self.cells, self.fluid_cells
+            "cells              {} ({} fluid, {} stored)",
+            self.cells, self.fluid_cells, self.stored_cells
         )?;
         writeln!(f, "steps              {} at most", self.steps)?;
         writeln!(
@@ -83,6 +86,42 @@ fn point(p: [f64; 3]) -> Point {
 pub(crate) struct Setup {
     pub converter: UnitConverter,
     pub geometry: SuperGeometry,
+    pub lattice: LatticeSpec,
+}
+
+/// Does the periodic image of a body reach a cell that the body itself does not cover?
+fn crosses(shape: &Shape, g: &SuperGeometry, axis: usize) -> bool {
+    let grid = g.grid();
+    let period = grid.size()[axis] as i32;
+    grid.iter().any(|r| {
+        [-period, period].iter().any(|shift| {
+            let mut image = r;
+            image[axis] += shift;
+            shape.contains(grid.position(image)) && !shape.contains(grid.position(r))
+        })
+    })
+}
+
+impl Obstacle {
+    fn shape(&self) -> Shape {
+        match *self {
+            Self::Cuboid { origin, size } => Shape::Cuboid {
+                origin: point(origin),
+                extent: point(size),
+            },
+            Self::Sphere { center, radius, .. } => Shape::Sphere {
+                center: point(center),
+                radius: Length::new(radius),
+            },
+            Self::Cylinder {
+                from, to, radius, ..
+            } => Shape::Cylinder {
+                from: point(from),
+                to: point(to),
+                radius: Length::new(radius),
+            },
+        }
+    }
 }
 
 impl Case {
@@ -109,6 +148,82 @@ impl Case {
             Method::BounceBack => Boundary::BounceBack,
             Method::Interpolated => Boundary::InterpolatedVelocity,
             Method::Local => Boundary::LocalVelocity,
+        }
+    }
+
+    /// Surface of an obstacle. The ends of a cylinder that spans a periodic axis are no
+    /// surface: they move out of the way.
+    pub(crate) fn shape(&self, obstacle: usize, dx: f64) -> Shape {
+        let shape = self.obstacle[obstacle].shape();
+        let Shape::Cylinder { from, to, radius } = shape else {
+            return shape;
+        };
+        let (mut a, mut b) = (from.si(), to.si());
+        for d in 0..self.dim() {
+            let along = (0..3).all(|e| e == d || a[e] == b[e]);
+            let [low, high] = [a[d].min(b[d]), a[d].max(b[d])];
+            let end = self.domain.size[d];
+            if self.is_periodic(d) && along && low <= 0.0 && high >= end - dx {
+                (a[d], b[d]) = (low - end, high + end);
+            }
+        }
+        Shape::Cylinder {
+            from: point(a),
+            to: point(b),
+            radius,
+        }
+    }
+
+    /// What the user should know about the walls of the obstacles.
+    fn wall_warnings(&self, g: &SuperGeometry) -> Vec<String> {
+        use crate::model::Lattice as L;
+        let mut warnings = Vec::new();
+        let dx = g.grid().dx().si();
+        for k in (0..self.obstacle.len()).filter(|&k| self.obstacle[k].curved()) {
+            let (material, shape) = (self.material_of(k), self.shape(k, dx));
+            let f = match self.lattice {
+                L::D2Q9 => Bouzidi::<f64>::new::<D2Q9>(g, material, FLUID, &shape).1,
+                L::D3Q19 => Bouzidi::<f64>::new::<D3Q19>(g, material, FLUID, &shape).1,
+                L::D3Q27 => Bouzidi::<f64>::new::<D3Q27>(g, material, FLUID, &shape).1,
+            };
+            if f.missed + f.enclosed > 0 {
+                warnings.push(format!(
+                    "obstacle {k}: {} of {} links to its surface use half-way bounce-back, because a wall or another body is too close",
+                    f.missed + f.enclosed,
+                    f.links
+                ));
+            }
+        }
+        if let Some(f) = &self.force {
+            let own = self.material_of(f.obstacle);
+            let z = if self.dim() == 3 { -1..=1 } else { 0..=0 };
+            let touches = |r: [i32; 3]| {
+                (-1..=1).any(|x| {
+                    (-1..=1).any(|y| {
+                        z.clone().any(|z| {
+                            let m = g.get([r[0] + x, r[1] + y, r[2] + z]);
+                            m > FLUID && m != own
+                        })
+                    })
+                })
+            };
+            if g.grid().iter().any(|r| g.get(r) == own && touches(r)) {
+                warnings.push(format!(
+                    "force: obstacle {} touches a wall or an opening; its force leaves out the links there and depends on the reference pressure",
+                    f.obstacle
+                ));
+            }
+        }
+        warnings
+    }
+
+    /// Material of an obstacle. Those that need attention later have their own.
+    pub(crate) fn material_of(&self, obstacle: usize) -> u16 {
+        let measured = self.force.as_ref().is_some_and(|f| f.obstacle == obstacle);
+        if measured || self.obstacle[obstacle].curved() {
+            FIRST_OPENING + (self.opening.len() + obstacle) as u16
+        } else {
+            WALL
         }
     }
 
@@ -179,11 +294,18 @@ impl Case {
                 &domain[..asked.len()]
             ));
         }
+        warnings.extend(self.wall_warnings(&s.geometry));
         Preflight {
             lattice: self.lattice_name().0,
             domain: domain.map(Length::new),
             mach: c.mach(),
             cells: s.geometry.grid().cells(),
+            stored_cells: s
+                .lattice
+                .blocks
+                .iter()
+                .map(|b| b.size.iter().product::<usize>())
+                .sum(),
             fluid_cells: s.geometry.count(FLUID),
             steps: self.steps(c),
             population_bytes: s.geometry.grid().cells() * self.q() * bytes,
@@ -291,6 +413,43 @@ impl Case {
         let r = &self.run;
         if !(finite(&[r.max_time, r.interval]) && r.max_time > 0.0 && r.interval > 0.0) {
             return invalid("run: max_time and interval must be positive");
+        }
+        if !(r.start_up.is_finite() && r.start_up >= 0.0) {
+            return invalid("run.start_up must not be negative");
+        }
+        if r.start_up > 0.0 {
+            if r.start_up >= r.max_time {
+                return invalid("run.start_up must be shorter than run.max_time");
+            }
+            if self.opening.iter().all(|o| o.velocity.is_none()) {
+                return invalid("run.start_up needs an opening with a velocity");
+            }
+        }
+        if let Some(f) = &self.force {
+            if f.obstacle >= self.obstacle.len() {
+                return invalid(format!("force: there is no obstacle {}", f.obstacle));
+            }
+            let positive = |v: f64| v.is_finite() && v > 0.0;
+            if ![f.velocity, f.area, f.length.unwrap_or(1.0)]
+                .map(positive)
+                .iter()
+                .all(|&ok| ok)
+            {
+                return invalid("force: velocity, area and length must be positive");
+            }
+        }
+        if let Some(b) = &self.reattachment {
+            let on_floor = match self.obstacle.get(b.obstacle) {
+                Some(Obstacle::Cuboid { origin, size }) => {
+                    origin[1] <= 0.0 && origin[1] + size[1] > 0.0
+                }
+                _ => false,
+            };
+            if dim != 2 || !on_floor || self.is_periodic(1) {
+                return invalid(
+                    "reattachment: needs a cuboid obstacle that stands on the lower y wall of a D2Q9 channel",
+                );
+            }
         }
         if r.residual.is_some_and(|e| !(e.is_finite() && e > 0.0)) {
             return invalid("run.residual must be positive");
@@ -401,10 +560,17 @@ impl Case {
                     let edges = &size[..self.dim()];
                     finite(origin) && finite(size) && edges.iter().all(|&e| positive(e))
                 }
-                Obstacle::Sphere { center, radius } => finite(center) && positive(*radius),
-                Obstacle::Cylinder { from, to, radius } => {
-                    finite(from) && finite(to) && from != to && positive(*radius)
+                Obstacle::Sphere { center, radius, .. } => {
+                    if self.dim() == 2 && center[2] != 0.0 {
+                        return invalid(format!(
+                            "obstacle {k}: the third coordinate of its centre must be 0 in two dimensions"
+                        ));
+                    }
+                    finite(center) && positive(*radius)
                 }
+                Obstacle::Cylinder {
+                    from, to, radius, ..
+                } => finite(from) && finite(to) && from != to && positive(*radius),
             };
             if !ok {
                 return invalid(format!(
@@ -449,24 +615,26 @@ impl Case {
         let mut g = SuperGeometry::new(grid);
         g.rename(0, WALL);
         g.rename_interior(WALL, FLUID, 1);
-        for (k, o) in self.obstacle.iter().enumerate() {
-            let shape = match *o {
-                Obstacle::Cuboid { origin, size } => Shape::Cuboid {
-                    origin: point(origin),
-                    extent: point(size),
-                },
-                Obstacle::Sphere { center, radius } => Shape::Sphere {
-                    center: point(center),
-                    radius: Length::new(radius),
-                },
-                Obstacle::Cylinder { from, to, radius } => Shape::Cylinder {
-                    from: point(from),
-                    to: point(to),
-                    radius: Length::new(radius),
-                },
-            };
+        for k in 0..self.obstacle.len() {
+            let shape = self.shape(k, dx);
+            if let Some(axis) = (0..dim).find(|&a| is_periodic[a] && crosses(&shape, &g, a)) {
+                return invalid(format!(
+                    "obstacle {k}: it crosses the periodic {} faces; move it inside, or give it the same section at both ends",
+                    ["x", "y", "z"][axis]
+                ));
+            }
+            let covered = g.grid().iter().filter(|&r| {
+                let m = g.get(r);
+                m != FLUID && m != WALL && shape.contains(g.grid().position(r))
+            });
+            let hidden = covered.count();
+            if hidden > 0 && self.force.as_ref().is_some_and(|f| f.obstacle == k) {
+                return invalid(format!(
+                    "obstacle {k}: another obstacle covers {hidden} of its cells, so its force would be incomplete"
+                ));
+            }
             let before = g.count(FLUID);
-            g.rename_in(FLUID, WALL, &shape);
+            g.rename_in(FLUID, self.material_of(k), &shape);
             if g.count(FLUID) == before {
                 return invalid(format!(
                     "obstacle {k}: it covers no fluid cell; check its position and the resolution"
@@ -512,9 +680,11 @@ impl Case {
             ));
         }
         self.check_boundaries(&g)?;
+        let (lattice, _) = g.sparse_lattice(blocks);
         Ok(Setup {
             converter,
             geometry: g,
+            lattice,
         })
     }
 
@@ -526,6 +696,12 @@ impl Case {
         }
         for (k, o) in self.opening.iter().enumerate() {
             check_boundary(g, FIRST_OPENING + k as u16, o.boundary())?;
+        }
+        for (k, o) in self.obstacle.iter().enumerate() {
+            let material = self.material_of(k);
+            if material != WALL && !o.curved() {
+                check_boundary(g, material, self.walls())?;
+            }
         }
         Ok(())
     }

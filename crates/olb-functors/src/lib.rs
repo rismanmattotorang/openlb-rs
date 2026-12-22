@@ -2,6 +2,12 @@
 //! Analytical solutions, reference data and error norms.
 #![forbid(unsafe_code)]
 
+mod force;
+mod signal;
+
+pub use force::{MomentumExchange, coefficients};
+pub use signal::Oscillation;
+
 use olb_core::units::{Acceleration, Length, Time, Velocity, Viscosity};
 
 /// Relative errors of a field against a reference.

@@ -85,7 +85,7 @@ impl FiniteDifference {
 impl<R: Float, D: NavierStokes> PostStreamOperator<R, D> for FiniteDifference {
     /// Corners read edge and wall cells after these were rebuilt.
     fn level(&self) -> u8 {
-        u8::from(self.walls() == self.dim)
+        1 + u8::from(self.walls() == self.dim)
     }
 
     /// Flat walls before edges, axes in ascending order, positive normals first.

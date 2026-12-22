@@ -1,0 +1,49 @@
+# Flow around a cylinder in a channel, benchmark 2D-2 of Schäfer and Turek (1996).
+# Upstream example: examples/laminar/cylinder2d
+#
+# Reference (FeatFlow, finest level, on the benchmark site of TU Dortmund): largest drag
+# coefficient 3.220, largest lift coefficient 0.986, Strouhal number 0.302.
+name = "cylinder2d_unsteady"
+description = "Flow around a cylinder at Re = 100"
+lattice = "D2Q9"
+
+[physics]
+length = 0.1          # cylinder diameter, m
+velocity = 1.5        # peak inflow velocity, m/s; the mean is 1
+viscosity = 1e-3
+
+[numerics]
+resolution = 20
+lattice_velocity = 0.05
+collision = "trt"
+
+[domain]
+size = [2.2, 0.41]
+walls = "bounce_back"
+
+[[obstacle]]
+shape = "sphere"      # a circle in two dimensions
+center = [0.2, 0.2, 0.0]
+radius = 0.05
+curved = true
+
+[[opening]]
+face = "x-"
+velocity = [1.5, 0.0, 0.0]
+profile = "parabolic"
+method = "local"      # the interpolated inflow is unstable at this relaxation time
+
+[[opening]]
+face = "x+"
+pressure = 0.0
+method = "local"
+
+[force]
+obstacle = 0
+velocity = 1.0        # mean inflow velocity
+area = 0.1            # diameter
+
+[run]
+max_time = 12.0
+interval = 0.5
+start_up = 3.0

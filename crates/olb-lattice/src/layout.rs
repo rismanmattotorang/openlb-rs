@@ -10,7 +10,9 @@ pub struct BlockSpec {
     pub size: [usize; 3],
 }
 
-/// The global grid, its periodic axes and its blocks. The blocks must tile the grid.
+/// The global grid, its periodic axes and its blocks. Blocks must not
+/// overlap. Cells outside all blocks do not exist: nothing is stored there and vacuum
+/// streams in from them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LatticeSpec {
     /// Cells per axis.
@@ -82,6 +84,12 @@ impl Layout {
             }
         }
         Some(self.distance(l) as usize)
+    }
+    /// Global position of a memory index: the inverse of [`index`](Self::index).
+    pub fn position(&self, cell: usize) -> [i32; 3] {
+        let [_, ny, nz] = self.padded;
+        let l = [cell / nz / ny, cell / nz % ny, cell % nz];
+        std::array::from_fn(|d| l[d] as i32 - self.pad[d] as i32 + self.spec.origin[d])
     }
     /// Is the global position in the core?
     pub fn is_core(&self, r: [i32; 3]) -> bool {

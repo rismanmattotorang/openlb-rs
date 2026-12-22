@@ -119,7 +119,11 @@ pub fn save<R: Float, D: NavierStokes>(
     let mut row = Vec::with_capacity(D::Q * R::BYTES);
     for r in lattice.spec().iter() {
         row.clear();
-        for v in lattice.populations(r).iter().flat_map(|p| p.as_ref()) {
+        // Every cell of the grid has a place in the file, whatever the blocks are. Cells in
+        // no block count as empty; no fluid cell reads them
+        let pops = lattice.populations(r);
+        let pops = pops.unwrap_or_else(|| D::pops(|_| R::zero()));
+        for v in pops.as_ref() {
             v.write_le(&mut row);
         }
         put(&row)?;

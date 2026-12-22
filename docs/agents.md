@@ -4,7 +4,7 @@ The method in one sentence: OpenLB is executable truth, so an agent never has to
 
 ## Why this works here
 
-A port has something most software projects lack: a reference program that answers any question about the expected result, bit by bit. Phases 0 and 1 used that as follows.
+A port has something most software projects lack: a reference program that answers any question about the expected result, bit by bit. Phases 0 to 2 used that as follows.
 
 1. The oracle (`cargo xtask oracle`) runs unmodified OpenLB code and records inputs, parameters and outputs in `tests/golden/`.
 2. The replay test is written before the implementation and fails.
@@ -27,12 +27,12 @@ People keep four decisions: physics sign-off, approval of `unsafe`, tolerances, 
 ## A work packet
 
 ```
-Packet      2.4 Bouzidi walls
+Packet      2.4 Curved walls and forces
 Upstream    src/boundary/setBouzidiBoundary.h @ 11b5b76e
-Contract    crate olb-boundary; Boundary::Bouzidi; PostStreamOperator at the upstream priority
-Golden      lockstep/*/bouzidi-*  (recorded before any Rust is written)
-Done when   lock-step T1 on D2Q9 and D3Q19; second-order cylinder test; gate passes
-Out of scope moving walls
+Contract    crate olb-boundary; Bouzidi as PostStreamOperator before the flat walls; force in olb-functors
+Golden      lockstep/*/bouzidi_*  (recorded before the Rust code runs)
+Done when   lock-step T1 on D2Q9 and D3Q19, populations and force; gate passes
+Out of scope the Yu variant, thermal walls
 ```
 
 A packet fits one crate and one session. If it does not, the architect splits it.
@@ -55,7 +55,7 @@ The skill `/port-unit` walks through this list.
 5. `cargo xtask gate --quick` while working, `cargo xtask gate` at the end.
 6. Independent review, then commit. The message names the test and the tolerance class.
 
-## What Phases 0 and 1 taught
+## What Phases 0 to 2 taught
 
 | Situation | What helped |
 |---|---|
@@ -64,3 +64,5 @@ The skill `/port-unit` walks through this list.
 | 2-D passes, 3-D edges fail | order of operators inside one priority (F5) |
 | Everything is bitwise equal and the physics is wrong | the oracle is wrong (F11); an analytic test decides |
 | Builds take minutes | a type parameter that reaches too far (F14) |
+| Every test passes and the program is three times slower | a function that was not inlined into its instruction set (F20); run the benchmark, not only the tests |
+| A flow case is off by some per cent | the case, not the kernel: inflow profile, start-up, compressibility (F22 to F24). Refine once and compare |

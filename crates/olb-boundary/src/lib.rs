@@ -10,10 +10,12 @@
 //! Upstream: src/boundary/{interpolatedVelocity,localVelocity,interpolatedPressure,localPressure}{2D,3D}.h @ 11b5b76e
 #![forbid(unsafe_code)]
 
+mod bouzidi;
 mod finite_difference;
 
 pub use finite_difference::FiniteDifference;
 
+pub use bouzidi::{Bouzidi, Fallback};
 use olb_cell::{CellStatistic, LocalCell, Params};
 use olb_core::Float;
 use olb_descriptor::NavierStokes;

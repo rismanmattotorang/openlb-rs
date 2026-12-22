@@ -18,7 +18,7 @@ cargo xtask <command>
   oracle verify             record into target/golden and compare with tests/golden
   check-layers              enforce the crate layer rule and the unsafe policy
   proofs                    run proofs/verify_propositions.py
-  bench P1 [N] [steps]      cavity3d D3Q19 BGK, openlb-rs next to OpenLB SISD
+  bench P1 [[steps] N...]   cavity3d D3Q19 BGK, openlb-rs next to OpenLB SISD and SIMD
   gate [--quick]            every check that must pass before a commit
 ";
 

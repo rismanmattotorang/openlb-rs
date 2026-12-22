@@ -1,24 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The time loop.
 
-use crate::model::{Lattice, Method, Model, Precision, Profile, Reference};
+use crate::model::{Lattice, Method, Model, Obstacle, Optimiser, Precision, Profile, Reference};
 use crate::preflight::{FIRST_OPENING, FLUID, Setup, WALL};
 use crate::{Case, CaseError};
-use olb_boundary::{set_boundary, set_bulk};
+use olb_boundary::{Bouzidi, set_boundary, set_bulk};
 use olb_cell::Params;
-use olb_core::Float;
-use olb_core::units::{Acceleration, Pressure, Velocity};
-use olb_descriptor::{D2Q9, D3Q19, D3Q27, NavierStokes};
+use olb_core::UnitConverter;
+use olb_core::units::{Acceleration, Pressure, Time, Velocity};
+use olb_descriptor::{D2Q9, D3Q19, D3Q27};
 use olb_dynamics::{Bgk, ConstRhoBgk, ForcedTrt, Guo, Rlb, SmagorinskyBgk, Trt};
-use olb_functors::{ErrorNorms, GHIA_RE100, poiseuille_plane};
+use olb_functors::{
+    ErrorNorms, GHIA_RE100, MomentumExchange, Oscillation, coefficients, poiseuille_plane,
+};
 use olb_io::{Context, Field, VtiWriter};
-use olb_lattice::{LatticeSpec, Order, SuperLattice};
+use olb_lattice::{CompiledLattice, LatticeSpec, Order, SimdFloat, SuperLattice};
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// How to run a case. None of these settings changes the numerical result.
+/// How to run a case. None of these settings changes the flow. After a restart, the
+/// oscillation of a force is evaluated from the restart on.
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Number of blocks; one per thread is a good choice.
@@ -52,6 +55,25 @@ pub struct Progress {
     pub max_u: f64,
     /// Relative change of the kinetic energy over the last interval.
     pub residual: f64,
+    /// Drag and lift coefficient of the measured obstacle.
+    pub force: Option<[f64; 2]>,
+}
+
+/// Force on an obstacle over a run.
+#[derive(Clone, Copy, Debug)]
+pub struct Force {
+    /// Drag coefficient (along x) at the end.
+    pub drag: f64,
+    /// Lift coefficient (along y) at the end.
+    pub lift: f64,
+    /// Largest drag coefficient over the last periods of the lift.
+    pub max_drag: Option<f64>,
+    /// The last periods of the lift, with the frequency as Strouhal number
+    /// `f · length / velocity`, where the length is `force.length` of the case. `None` if
+    /// the lift does not oscillate regularly.
+    pub oscillation: Option<Oscillation>,
+    /// Step after which the oscillation was observed: the end of the start-up, or a restart.
+    pub since: u64,
 }
 
 /// Result of a run.
@@ -65,6 +87,11 @@ pub struct Report {
     pub residual: f64,
     /// Relative error against the reference of the case.
     pub error: Option<ErrorNorms>,
+    /// Force on the measured obstacle.
+    pub force: Option<Force>,
+    /// Distance between a step and the point where the flow returns to the floor, in step
+    /// heights.
+    pub reattachment: Option<f64>,
     /// Wall-clock time of the time loop.
     pub elapsed: Duration,
     /// Million updates of non-solid cells per second.
@@ -83,7 +110,7 @@ impl Case {
         }
     }
 
-    fn with_lattice<R: Float>(
+    fn with_lattice<R: SimdFloat>(
         &self,
         o: &Options,
         p: &mut dyn FnMut(&Progress),
@@ -96,7 +123,7 @@ impl Case {
     }
 
     /// An empty lattice with the collision model of the case.
-    fn lattice<R: Float, D: NavierStokes>(
+    fn lattice<R: SimdFloat, D: CompiledLattice>(
         &self,
         spec: LatticeSpec,
         params: Params<R>,
@@ -128,37 +155,37 @@ impl Case {
         (f64::from(r[axis]) - inset) / (last - 2.0 * inset)
     }
 
-    fn build<R: Float, D: NavierStokes>(&self, s: &Setup) -> Result<SuperLattice<R, D>, CaseError> {
+    fn build<R: SimdFloat, D: CompiledLattice>(
+        &self,
+        s: &Setup,
+    ) -> Result<SuperLattice<R, D>, CaseError> {
         let (c, g) = (&s.converter, &s.geometry);
         let mut params = Params::new(R::from_f64(c.omega()));
         params.smagorinsky = R::from_f64(self.numerics.smagorinsky);
         params.magic = R::from_f64(self.numerics.magic);
-        let mut lattice = self.lattice::<R, D>(g.grid().into(), params)?;
+        let mut lattice = self.lattice::<R, D>(s.lattice.clone(), params)?;
         lattice.order = Order::Deterministic;
+        lattice.backend.fast = self.numerics.optimiser == Optimiser::Fast;
         set_bulk(&mut lattice, g, FLUID);
         set_boundary::<Bgk, _, _>(&mut lattice, g, WALL, self.walls())?;
+        for (k, o) in self.obstacle.iter().enumerate() {
+            let material = self.material_of(k);
+            if o.curved() {
+                let (walls, _) = Bouzidi::new::<D>(g, material, FLUID, &self.shape(k, c.dx().si()));
+                walls.install(&mut lattice)?;
+            } else if material != WALL {
+                set_boundary::<Bgk, _, _>(&mut lattice, g, material, self.walls())?;
+            }
+        }
         for (k, o) in self.opening.iter().enumerate() {
             let material = FIRST_OPENING + k as u16;
-            if let Some(v) = o.velocity {
-                set_boundary::<Bgk, _, _>(&mut lattice, g, material, o.boundary())?;
-                lattice.define_velocity(|r| {
-                    let shape = match o.profile {
-                        Profile::Uniform => 1.0,
-                        Profile::Parabolic => (0..self.dim())
-                            .filter(|&a| a != o.face.axis() && !g.grid().periodic()[a])
-                            .map(|a| self.between_walls(s, r, a))
-                            .map(|x| 4.0 * x * (1.0 - x))
-                            .product(),
-                    };
-                    let u = |d: usize| R::from_f64(c.lattice_velocity(Velocity::new(v[d] * shape)));
-                    (g.get(r) == material).then(|| [u(0), u(1), u(2)])
-                });
-            } else if let Some(p) = o.pressure {
-                set_boundary::<Bgk, _, _>(&mut lattice, g, material, o.boundary())?;
+            set_boundary::<Bgk, _, _>(&mut lattice, g, material, o.boundary())?;
+            if let Some(p) = o.pressure {
                 let rho = R::from_f64(c.density_from_pressure(Pressure::new(p)));
                 lattice.define_density(|r| (g.get(r) == material).then_some(rho));
             }
         }
+        self.set_inflow(s, &mut lattice, 0);
         if self.forced() {
             let a = self.physics.acceleration;
             let f = a.map(|a| R::from_f64(c.lattice_acceleration(Acceleration::new(a))));
@@ -169,7 +196,69 @@ impl Case {
         Ok(lattice)
     }
 
-    fn simulate<R: Float, D: NavierStokes>(
+    /// Steps between two changes of the inflow during the start-up, and the last change.
+    fn ramp(&self, c: &UnitConverter) -> (u64, u64) {
+        let steps = c.lattice_time(Time::new(self.run.start_up)) as u64;
+        let every = (steps / 1000).max(1);
+        (every, steps.next_multiple_of(every))
+    }
+
+    /// Prescribe the velocity of the openings as it is at a step.
+    ///
+    /// Upstream: PolynomialStartScale in src/functors/analytical/analyticalF.hh @ 11b5b76e
+    fn set_inflow<R: SimdFloat, D: CompiledLattice>(
+        &self,
+        s: &Setup,
+        lattice: &mut SuperLattice<R, D>,
+        step: u64,
+    ) {
+        let (c, g) = (&s.converter, &s.geometry);
+        let (_, last) = self.ramp(c);
+        let scale = if step < last {
+            let x = step as f64 / last as f64;
+            x * x * x * (10.0 + x * (6.0 * x - 15.0))
+        } else {
+            1.0
+        };
+        for (k, o) in self.opening.iter().enumerate() {
+            let material = FIRST_OPENING + k as u16;
+            if let Some(v) = o.velocity {
+                let own = || g.grid().iter().filter(|&r| g.get(r) == material);
+                // an obstacle may cover a part of the face: the profile spans the rest
+                let span: [[i32; 2]; 3] = std::array::from_fn(|a| {
+                    own().fold([i32::MAX, i32::MIN], |[lo, hi], r| {
+                        [lo.min(r[a]), hi.max(r[a])]
+                    })
+                });
+                // distance of the wall from the outermost cell of the opening
+                let gap = if self.domain.walls == Method::BounceBack {
+                    0.5
+                } else {
+                    1.0
+                };
+                let across = |r: [i32; 3], a: usize| {
+                    let [lo, hi] = span[a].map(f64::from);
+                    (f64::from(r[a]) - lo + gap) / (hi - lo + 2.0 * gap)
+                };
+                lattice.define_velocity(|r| {
+                    if g.get(r) != material {
+                        return None;
+                    }
+                    let shape = match o.profile {
+                        Profile::Uniform => 1.0,
+                        Profile::Parabolic => (0..self.dim())
+                            .filter(|&a| a != o.face.axis() && !g.grid().periodic()[a])
+                            .map(|a| across(r, a))
+                            .map(|x| 4.0 * x * (1.0 - x))
+                            .product(),
+                    } * scale;
+                    Some(v.map(|v| R::from_f64(c.lattice_velocity(Velocity::new(v * shape)))))
+                });
+            }
+        }
+    }
+
+    fn simulate<R: SimdFloat, D: CompiledLattice>(
         &self,
         o: &Options,
         progress: &mut dyn FnMut(&Progress),
@@ -184,14 +273,41 @@ impl Case {
             let file = BufReader::new(File::open(path)?);
             context = olb_io::load(&mut lattice, context.fingerprint, file)?;
         }
+        let (every, last_change) = self.ramp(&s.converter);
+        // a resumed run continues with the velocity that was in force when it stopped
+        let changed = lattice.steps() / every * every;
+        self.set_inflow(&s, &mut lattice, changed.min(last_change));
+        let body = self.force.as_ref().map(|f| {
+            let dx = s.converter.dx().si();
+            let area = f.area / dx.powi(self.dim() as i32 - 1);
+            let velocity = s.converter.lattice_velocity(Velocity::new(f.velocity));
+            let links =
+                MomentumExchange::new::<D>(&s.geometry, self.material_of(f.obstacle), FLUID);
+            (links, velocity, area)
+        });
+        let measure = |l: &SuperLattice<R, D>| {
+            let of = |(links, u, a): &(MomentumExchange, f64, f64)| {
+                let [drag, lift, _] = coefficients(links.force(l), *u, *a);
+                [drag, lift]
+            };
+            body.as_ref().map(of)
+        };
+        let mut history = Vec::new();
         let steps = self.steps(&s.converter);
         let interval = s
             .converter
-            .lattice_time(olb_core::units::Time::new(self.run.interval))
+            .lattice_time(Time::new(self.run.interval))
             .max(1) as u64;
         let (first, start) = (lattice.steps(), Instant::now());
         let (mut residual, mut converged) = (f64::INFINITY, false);
         while lattice.steps() < steps && !converged {
+            let now = lattice.steps();
+            if now > 0 && now <= last_change && now.is_multiple_of(every) {
+                self.set_inflow(&s, &mut lattice, now);
+            }
+            if now >= last_change {
+                history.extend(measure(&lattice));
+            }
             if (lattice.steps() + 1) % interval != 0 && lattice.steps() + 1 != steps {
                 lattice.step();
                 continue;
@@ -210,7 +326,8 @@ impl Case {
                 let change = (t.average_energy - context.interval_energy).abs();
                 residual = change / t.average_energy.max(f64::MIN_POSITIVE);
                 context.interval_energy = t.average_energy;
-                converged = self.run.residual.is_some_and(|e| residual < e);
+                let steady = lattice.steps() > last_change;
+                converged = steady && self.run.residual.is_some_and(|e| residual < e);
             }
             progress(&Progress {
                 step: lattice.steps(),
@@ -218,6 +335,7 @@ impl Case {
                 average_rho: t.average_rho,
                 max_u: t.max_u,
                 residual,
+                force: measure(&lattice),
             });
         }
         let elapsed = start.elapsed();
@@ -240,13 +358,71 @@ impl Case {
             converged,
             residual,
             error: self.error(&s, &lattice),
+            force: measure(&lattice)
+                .map(|now| self.force(&s.converter, now, &history, first.max(last_change))),
+            reattachment: self.reattachment(&s, &lattice),
             elapsed,
             mlups: updates / elapsed.as_secs_f64().max(1e-9) / 1e6,
             files,
         })
     }
 
-    fn write_image<R: Float, D: NavierStokes>(
+    /// Summary of the force. The second half of its history counts as developed.
+    fn force(&self, c: &UnitConverter, now: [f64; 2], history: &[[f64; 2]], since: u64) -> Force {
+        let (length, velocity) = self.force.as_ref().map_or((1.0, 1.0), |f| {
+            let height = if self.dim() == 2 {
+                f.area
+            } else {
+                self.physics.length
+            };
+            (f.length.unwrap_or(height), f.velocity)
+        });
+        const PERIODS: usize = 5;
+        let developed = &history[history.len() / 2..];
+        let lift: Vec<f64> = developed.iter().map(|f| f[1]).collect();
+        let oscillation = Oscillation::of(&lift, PERIODS)
+            .filter(|o| o.max - o.min > 1e-3 * now[0].abs())
+            .map(|o| Oscillation {
+                // one sample per step; the period in units of length / velocity
+                frequency: o.frequency * length / (c.dt().si() * velocity),
+                ..o
+            });
+        let max = |o: Oscillation| {
+            let drag = developed[o.first..o.end].iter().map(|f| f[0]);
+            drag.fold(f64::MIN, f64::max)
+        };
+        Force {
+            drag: now[0],
+            lift: now[1],
+            max_drag: oscillation.map(max),
+            oscillation,
+            since,
+        }
+    }
+
+    /// Where the velocity next to the floor behind the step changes its sign for good.
+    fn reattachment<R: SimdFloat, D: CompiledLattice>(
+        &self,
+        s: &Setup,
+        lattice: &SuperLattice<R, D>,
+    ) -> Option<f64> {
+        let Obstacle::Cuboid { origin, size } = self.obstacle[self.reattachment.as_ref()?.obstacle]
+        else {
+            return None;
+        };
+        let (g, end) = (&s.geometry, origin[0] + size[0]);
+        // the first row of fluid above the floor; its velocity has the sign of the shear
+        let row = (0..g.grid().size()[0] as i32).map(|x| [x, 1, 0]);
+        let behind = row.filter(|&r| g.get(r) == FLUID && g.grid().position(r).si()[0] > end);
+        let u: Vec<(f64, f64)> = behind
+            .map(|r| (g.grid().position(r).si()[0], lattice.rho_u(r).1[0].to_f64()))
+            .collect();
+        let last = u.windows(2).rposition(|w| w[0].1 < 0.0 && w[1].1 >= 0.0)?;
+        let ((x0, u0), (x1, u1)) = (u[last], u[last + 1]);
+        Some((x0 - u0 * (x1 - x0) / (u1 - u0) - end) / (origin[1] + size[1]))
+    }
+
+    fn write_image<R: SimdFloat, D: CompiledLattice>(
         &self,
         s: &Setup,
         lattice: &SuperLattice<R, D>,
@@ -273,7 +449,7 @@ impl Case {
         Ok(())
     }
 
-    fn error<R: Float, D: NavierStokes>(
+    fn error<R: SimdFloat, D: CompiledLattice>(
         &self,
         s: &Setup,
         lattice: &SuperLattice<R, D>,

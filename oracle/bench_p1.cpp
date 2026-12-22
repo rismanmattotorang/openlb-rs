@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // P1: lid-driven cavity3d, D3Q19 BGK, bounce-back walls, single block.
 // Unlike the golden recorders this program is built with OpenLB's own CSE kernels
-// and -march=native: it is the performance reference, not the bitwise one.
+// and -march=native: it is the performance reference, not the bitwise one. It is compiled
+// twice, for the scalar platform and for CPU_SIMD.
 #include "common.h"
 
-#include <chrono>
+#include <ctime>
 
 using namespace olb;
 
@@ -32,12 +33,13 @@ void bench(int n, int steps, const char* label) {
   for (int i = 0; i < 5; ++i) lattice.collideAndStream();
   double best = 0;
   for (int round = 0; round < 3; ++round) {
-    const auto t0 = std::chrono::steady_clock::now();
+    // processor time: a busy machine interrupts both programs, but does not count
+    const std::clock_t t0 = std::clock();
     for (int i = 0; i < steps; ++i) lattice.collideAndStream();
-    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const double s = double(std::clock() - t0) / CLOCKS_PER_SEC;
     best = std::max(best, double(n) * n * n * steps / s / 1e6);
   }
-  std::printf("RESULT openlb-sisd %s %d %d %.3f\n", label, n, steps, best);
+  std::printf("RESULT " ORACLE_NAME " %s %d %d %.3f\n", label, n, steps, best);
 }
 
 int main(int argc, char** argv) {

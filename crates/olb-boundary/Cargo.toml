@@ -21,4 +21,5 @@ olb-geometry = { path = "../olb-geometry" }
 thiserror.workspace = true
 
 [dev-dependencies]
+olb-functors = { path = "../olb-functors" }
 olb-testkit = { path = "../olb-testkit" }

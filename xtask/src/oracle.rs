@@ -57,6 +57,18 @@ const PROGRAMS: &[Program] = &[
         defines: &["-DORACLE_DIM=2"],
     },
     Program {
+        name: "curved3",
+        source: "lockstep.cpp",
+        opt: &["-O1"],
+        defines: &["-DORACLE_DIM=3", "-DORACLE_CURVED"],
+    },
+    Program {
+        name: "curved2",
+        source: "lockstep.cpp",
+        opt: &["-O1"],
+        defines: &["-DORACLE_DIM=2", "-DORACLE_CURVED"],
+    },
+    Program {
         name: "tables",
         source: "tables.cpp",
         opt: &["-O1"],
@@ -96,7 +108,13 @@ const PROGRAMS: &[Program] = &[
         name: "bench_p1",
         source: "bench_p1.cpp",
         opt: &["-O3", "-march=native"],
-        defines: &[],
+        defines: &["-DORACLE_NAME=\"openlb-sisd\""],
+    },
+    Program {
+        name: "bench_p1_simd",
+        source: "bench_p1.cpp",
+        opt: &["-O3", "-march=native"],
+        defines: &["-DORACLE_NAME=\"openlb-simd\"", "-DPLATFORM_CPU_SIMD"],
     },
 ];
 
@@ -173,12 +191,21 @@ fn parallel(jobs: Vec<Command>) -> Res {
 
 /// Build every recorder; returns the output directory.
 pub fn build() -> Res<PathBuf> {
+    build_some(|_| true)
+}
+
+fn build_some(wanted: impl Fn(&&Program) -> bool) -> Res<PathBuf> {
     let (src, cxx, out) = (source()?, compiler()?, root().join("target/oracle"));
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let includes: Vec<String> = ["src", "external/zlib", "external/tinyxml2"]
         .iter()
         .map(|d| format!("-I{}", src.join(d).display()))
         .collect();
+    let mut includes = includes;
+    if cfg!(target_os = "macos") {
+        // CPU_SIMD includes a Linux header, see the stand-in there
+        includes.push(format!("-I{}", root().join("oracle/macos").display()));
+    }
     let common = root().join("oracle/common.h");
     let mut jobs = Vec::new();
     let mut support = Vec::new();
@@ -218,7 +245,7 @@ pub fn build() -> Res<PathBuf> {
         }
         support.push(object);
     }
-    for p in PROGRAMS {
+    for p in PROGRAMS.iter().filter(&wanted) {
         let input = root().join("oracle").join(p.source);
         let object = out.join(format!("{}.o", p.name));
         if !newer(&object, &[input.clone(), common.clone()]) {
@@ -240,7 +267,7 @@ pub fn build() -> Res<PathBuf> {
     }
     parallel(jobs)?;
     let mut links = Vec::new();
-    for p in PROGRAMS {
+    for p in PROGRAMS.iter().filter(&wanted) {
         let object = out.join(format!("{}.o", p.name));
         let exe = out.join(p.name);
         let mut deps = support.clone();
@@ -256,11 +283,16 @@ pub fn build() -> Res<PathBuf> {
 }
 
 fn record_into(dir: &Path, filter: Option<&str>) -> Res {
-    let bin = build()?;
+    let wanted =
+        |p: &&Program| !p.name.starts_with("bench") && filter.is_none_or(|f| p.name.contains(f));
+    if !PROGRAMS.iter().any(|p| wanted(&p)) {
+        return Err(format!("no recorder matches {:?}", filter.unwrap_or("")));
+    }
+    let bin = build_some(wanted)?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let jobs = PROGRAMS
         .iter()
-        .filter(|p| p.name != "bench_p1" && filter.is_none_or(|f| p.name.contains(f)))
+        .filter(wanted)
         .map(|p| {
             let mut c = Command::new(bin.join(p.name));
             // OpenLB writes auxiliary files to ./tmp of the working directory

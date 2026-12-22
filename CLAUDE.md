@@ -67,9 +67,11 @@ The skill `/port-unit` and the roles in `.claude/agents/` follow these steps; `d
 
 ## Current state
 
-Phases 0 and 1 are implemented. Next is Phase 2; its work packets are in `SPECS.md` §13.4. Before touching the time step or a boundary, read the findings in `SPECS.md` §3.1, above all F3 to F8 (exchange, operator order, initial state) and F11 (upstream's forced TRT is wrong; `Guo<Trt>` reproduces it, `ForcedTrt` is correct).
+Phases 0 to 2 are implemented. Next is Phase 3; its work packets are in `SPECS.md` §13.5. Before touching the time step or a boundary, read the findings in `SPECS.md` §3.1, above all F3 to F8 (exchange, operator order, initial state), F20 (inlining in SIMD code) and F11 (upstream's forced TRT is wrong; `Guo<Trt>` reproduces it, `ForcedTrt` is correct).
 
 - `Order::Upstream` exists for bitwise comparison with OpenLB. Everything else uses `Order::Deterministic`.
+- A new collision model needs its plain form in `collision.rs`, a fast form in `fast.rs` with the equality test in `tests/properties.rs`, and an entry in `for_each_model!` of `olb-codegen`. The kernels follow from that.
+- Changes to `olb-platform-simd`, `olb-kernels` or the time loop: run `cargo xtask bench P1` before and after.
 - Do not make `SuperLattice` generic over the collision model again: compile time grows with every model (F14).
 
 ## Related systems

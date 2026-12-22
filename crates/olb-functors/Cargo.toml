@@ -13,3 +13,6 @@ workspace = true
 
 [dependencies]
 olb-core = { path = "../olb-core" }
+olb-descriptor = { path = "../olb-descriptor" }
+olb-geometry = { path = "../olb-geometry" }
+olb-lattice = { path = "../olb-lattice" }

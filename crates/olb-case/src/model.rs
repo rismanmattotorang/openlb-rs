@@ -24,6 +24,8 @@ pub struct Case {
     #[serde(default)]
     pub(crate) opening: Vec<Opening>,
     pub(crate) run: Run,
+    pub(crate) force: Option<ForceOn>,
+    pub(crate) reattachment: Option<Behind>,
     pub(crate) reference: Option<Reference>,
 }
 
@@ -77,6 +79,17 @@ pub(crate) struct Numerics {
     pub smagorinsky: f64,
     #[serde(default = "magic")]
     pub magic: f64,
+    /// `exact` repeats OpenLB's rounding, `fast` rearranges the formulas.
+    #[serde(default)]
+    pub optimiser: Optimiser,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Optimiser {
+    #[default]
+    Exact,
+    Fast,
 }
 
 fn smagorinsky() -> f64 {
@@ -141,12 +154,48 @@ pub(crate) enum Obstacle {
     Sphere {
         center: [f64; 3],
         radius: f64,
+        /// Place the wall on the true surface instead of on the edges of the cells.
+        #[serde(default)]
+        curved: bool,
     },
     Cylinder {
         from: [f64; 3],
         to: [f64; 3],
         radius: f64,
+        #[serde(default)]
+        curved: bool,
     },
+}
+
+impl Obstacle {
+    pub fn curved(&self) -> bool {
+        match *self {
+            Self::Cuboid { .. } => false,
+            Self::Sphere { curved, .. } | Self::Cylinder { curved, .. } => curved,
+        }
+    }
+}
+
+/// Measure the force on an obstacle.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ForceOn {
+    /// Number of the obstacle, counted from 0.
+    pub obstacle: usize,
+    /// Reference velocity of the coefficients, m/s.
+    pub velocity: f64,
+    /// Frontal area, m², or height in 2D, m.
+    pub area: f64,
+    /// Length in the Strouhal number, m. Default: the height in 2D, `physics.length` in 3D.
+    pub length: Option<f64>,
+}
+
+/// Measure where the flow behind a step returns to the floor, the lower y wall.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Behind {
+    /// Number of the obstacle, counted from 0. It must be a cuboid.
+    pub obstacle: usize,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -209,6 +258,10 @@ pub(crate) struct Run {
     pub max_time: f64,
     /// Simulated time between two reports, s.
     pub interval: f64,
+    /// Raise the velocity of all openings smoothly from zero over this time, s. Shorter than
+    /// `max_time`; the force is evaluated and the residual compared afterwards.
+    #[serde(default)]
+    pub start_up: f64,
     /// Stop when the kinetic energy changes by less than this fraction per interval.
     pub residual: Option<f64>,
     /// Refuse a case that needs more memory than this.
@@ -259,6 +312,7 @@ impl Case {
                 &self.obstacle,
                 &self.opening,
                 self.run.interval,
+                self.run.start_up,
             )
         ))
     }

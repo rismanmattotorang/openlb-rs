@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | v1.1 — Phases 0 and 1 implemented; corrected by what the implementation measured (supersedes v1.0) |
+| **Status** | v1.2 — Phases 0 to 2 implemented; corrected by what the implementation measured (supersedes v1.1) |
 | **Date** | 2026-12-22 |
 | **Owner** | Gaussian R&D Team (Gaussian.id) |
 | **Upstream baseline** | OpenLB `1.9r0`: head of `gitlab.com/openlb/release` at commit `11b5b76e` (2026-12-07), GPL-2.0-or-later, vendored in `vendors/openlb`. This head is newer than the archived release 1.9.0 (Zenodo 10.5281/zenodo.17899765, December 2025) and already contains the SYCL platform |
@@ -12,7 +12,7 @@
 
 **Evidence labels.** `[S]` verified in the vendored source tree; `[P]` proved in the paper and machine-checked; `[L]` taken from peer-reviewed literature (cited in the paper); `[E]` engineering estimate that must be measured before it is relied on. A requirement resting only on `[E]` is a target, not a fact.
 
-**What changed from v1.0.** Building Phases 0 and 1 against the running oracle showed where v1.0 was wrong or incomplete. The findings are listed in Section 3.1 with the section each one changed. The roadmap (Section 13) now has checkable exit criteria and work packets, and the development process is described in `docs/agents.md`.
+**What changed.** Building Phases 0 to 2 against the running oracle showed where v1.0 was wrong or incomplete. The findings are listed in Section 3.1 with the section each one changed. The roadmap (Section 13) now has checkable exit criteria and work packets, and the development process is described in `docs/agents.md`.
 
 **What changed from draft v0.1.** The draft was written without access to the source. It has been checked against the clone and corrected: the module inventory is now measured (Section 1.2); the source tree paths were wrong in several places (`src/descriptor/`, not `src/dynamics/latticeDescriptors.h`; `tinyxml2`, not `tinyxml`); SYCL is a first-class platform in the tree, not a future item; sparse tile storage, FSI, UQ, structural mechanics and two refinement schemes exist upstream and were missing; the licence consequence of Apache-2.0 dependencies was missing; frontends, visualisation, the Smiley integration and the two target industries were not specified; and no decision carried a proof.
 
@@ -104,7 +104,7 @@ Each decision is stated as a problem, answered by a proposition, and enforced by
 | D7 | Cell-local operators run in any order and partition; non-local operators are scheduled by priority level, and inside a level they read a snapshot (F4, F6) | **Thm. 7.** Operators with pairwise disjoint write sets and no read–write overlap commute; any schedule gives the sequential result bitwise | P7 | Lock-step and decomposition tests in `olb-boundary` |
 | D8 | Overlap width is derived from the operator stencil radius; one exchange after collision, and one before every operator level that reads neighbours (F3) | **Thm. 8.** With overlap `≥ r` synchronised after collision, the block-decomposed step equals the single-block step bitwise | P6 | Lock-step multi-block test |
 | D9 | Performance is reported as a fraction of the bandwidth roofline; the parity target is against OpenLB, not above the roofline | **Prop. 9.** In-place propagation moves `2qs` bytes per cell update, two-lattice streaming `3qs` with write-allocate; throughput `≤ B/(2qs)` | P13 | `xtask bench` report |
-| D10 | The kernel optimiser has two modes: *exact* (value numbering) and *fast* (algebraic rewriting) | **Prop. 10.** Value numbering preserves IEEE-754 results bitwise; reassociation does not | P8 | T1 uses exact mode; fast mode is gated by T1′ |
+| D10 | The kernel optimiser has two modes: *exact* (value numbering) and *fast* (rearranged formulas, F19) | **Prop. 10.** Value numbering preserves IEEE-754 results bitwise; reassociation does not | P8 | T1 uses exact mode; fast mode is gated by T1′ |
 | D11 | Hot kernels are traced to straight-line SSA and emitted per backend | **Prop. 11.** A straight-line program over `{+,−,×,÷,√,select}` has an equivalent in every target that offers these operations elementwise | — | Emitted-kernel ≡ reference test per backend |
 | D12 | Blocks are assigned to devices by longest-processing-time first on measured throughput | **Thm. 12 (Graham).** LPT is within `4/3 − 1/(3m)` of the optimal makespan on `m` identical devices; the problem is NP-hard | P10 | Load-balancer unit tests |
 | D13 | Global reductions use a fixed-shape pairwise tree in deterministic mode | **Prop. 13.** The result is independent of the number of ranks | P11 | C15 |
@@ -137,6 +137,20 @@ Each finding was made by running upstream code. "Where" names the section or cra
 | F15 | CI cannot vendor OpenLB, but golden data can be committed | CI replays goldens on every push and rebuilds the oracle at the pinned commit in a separate job | 12.3 |
 | F16 | An independent review found 12 defects, none in the kernels, all in case checking and claims: `const_rho_bgk` with openings converged to a wrong flow, bounce-back walls stood half a cell inside the domain, and a residual over an incomplete interval reported convergence | `check` refuses misleading combinations; walls stand where the file puts them; every defect has a test | `olb-case` |
 
+The following were found in Phase 2.
+
+| # | Finding | Consequence | Where |
+|---|---|---|---|
+| F17 | `IndicatorCircle2D::distance` and `IndicatorSphere3D::distance` return zero whenever the squared length of the *direction* equals the squared radius. The test was meant for the origin | not reproduced: the distance is the one along the ray. Agreement with OpenLB is tested where the two definitions coincide | `olb-geometry` |
+| F18 | Upstream also places Bouzidi operators on cells inside the body. No fluid cell reads what they write | left out; populations are compared outside the body, the force on the body everywhere | `olb-boundary` |
+| F19 | Value numbering alone brings D3Q19 BGK from 584 to 260 operations; upstream's generated kernel has 267. Pairing opposite populations by hand brings it to 175 | fast mode is a second, hand-arranged formula per model (`olb_dynamics::fast`), proved equal to the first in rational arithmetic. No rewriting engine (`egg`) is needed | 4.5 |
+| F20 | A kernel for wide registers is only fast if everything it calls is inlined into the function that enables the instruction set. One closure too many made the lattice three times slower, with every test still passing | speed is a gate criterion of its own; `bench P1` belongs to every change of `olb-platform-simd` | 13.4 |
+| F21 | Wall-clock rates on a busy machine scattered by a factor of two. Processor time, which both programs can read, repeats within a few per cent | `bench P1` reports processor time of single-threaded runs | `docs/benchmarks.md` |
+| F22 | A sudden inflow fills the channel with sound that decays over hundreds of thousands of steps and shifts the drag by several per cent | `run.start_up` raises the inflow smoothly, with upstream's polynomial | `olb-case` |
+| F23 | TRT with the interpolated inflow diverged for the backward-facing step (`τ` = 0.53) and for the cylinder at Re = 100 (`τ` = 0.52); with the local (regularised) inflow both are stable. Upstream's step example uses the local one | both cases use the local one | `cases/` |
+| F24 | Phase 1 spread a parabolic inflow over the whole face, also where an obstacle covers a part of it | the profile spans the open part; the reattachment length went from 4.45 to 4.83 step heights (reference 5.0) | `olb-case` |
+| F25 | The speed of a row depends on the order of its memory accesses. Handling the end of the row first cost nothing in one measurement and a quarter of the speed in the next, when other programs used the memory; OpenLB was hardly affected | registers are visited in ascending order; a benchmark is repeated at another time before it is believed | `olb-platform-simd` |
+
 The paper still describes the design of v1.0. Where the two differ, this section is right; F3 to F6 qualify the statements of Theorems 7 and 8 there.
 
 ---
@@ -151,7 +165,7 @@ The paper still describes the design of v1.0. Where the two differ, this section
  L4  Intelligence     olb-ml (FieldModel, Smiley client, ONNX Runtime) · olb-data · olb-ad · olb-opt
  L3  Domain packs     olb-bio (healthcare) · olb-cosmo (beauty and cosmetics)
  L2  Simulation       olb-case · olb-geometry · olb-boundary · olb-couplings · olb-particles · olb-functors · olb-io
- L1  Lattice engine   olb-lattice · olb-comm · olb-codegen · olb-platform-{cpu,simd,wgpu,cuda,ffi}
+ L1  Lattice engine   olb-lattice · olb-comm · olb-codegen · olb-kernels · olb-platform-{cpu,simd,wgpu,cuda,ffi}
  L0  Foundations      olb-core · olb-descriptor · olb-vmem · olb-field · olb-cell · olb-dynamics
 ```
 
@@ -159,20 +173,21 @@ A crate may depend only on crates in its own layer or below. `cargo xtask check-
 
 ### 4.2 Workspace
 
-Implemented in Phases 0 and 1: `olb-core`, `olb-descriptor`, `olb-cell`, `olb-field`, `olb-dynamics`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`, plus `olb-testkit` (golden files and random numbers for tests; a dev-dependency only). The rest is planned.
+Implemented in Phases 0 to 2: `olb-core`, `olb-descriptor`, `olb-cell`, `olb-vmem`, `olb-codegen`, `olb-kernels`, `olb-platform-simd`, `olb-field`, `olb-dynamics`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`, plus `olb-testkit` (golden files and random numbers for tests; a dev-dependency only). The rest is planned.
 
 ```
 openlb-rs/
 ├─ crates/
 │  ├─ olb-core           Real trait, Rational, Vector, units, error types
 │  ├─ olb-descriptor     velocity sets, weights, field lists (const tables + const assertions)
-│  ├─ olb-vmem           UNSAFE: double-mapped ring buffer, CyclicColumn<T>
-│  ├─ olb-field          SoA field arrays, host and device mirrors, sparse tiles
+│  ├─ olb-vmem           UNSAFE: double-mapped ring buffer
+│  ├─ olb-field          cyclic columns; later host and device mirrors, sparse tiles
 │  ├─ olb-cell           Cell, Parameters, CellStatistic traits and views
 │  ├─ olb-dynamics       momenta, equilibria, collisions, forcing, rheology; dynamics!{} macro
 │  ├─ olb-codegen        Expr tracer → SSA → optimiser (exact | fast) → emitters
-│  ├─ olb-platform-cpu   scalar executor (reference)             (rayon)
-│  ├─ olb-platform-simd  AVX2, AVX-512, NEON                     (pulp)
+│  ├─ olb-kernels        the emitted kernels, generated at build time
+│  ├─ olb-platform-cpu   reserved; scalar code is a level of olb-platform-simd
+│  ├─ olb-platform-simd  UNSAFE: AVX2, AVX-512, NEON and scalar, chosen at run time
 │  ├─ olb-platform-wgpu  UNSAFE-free GPU backend, WGSL emitter   (wgpu, naga)
 │  ├─ olb-platform-cuda  UNSAFE: CUDA C emitter, NVRTC           (cudarc)
 │  ├─ olb-platform-ffi   UNSAFE: OpenLB C++ kernels (HIP, SYCL) and oracle shims
@@ -246,7 +261,7 @@ pub trait PostStreamOperator<R: Float, D: Descriptor>: Send + Sync {
 }
 ```
 
-`SuperLattice<R, D>` is generic over the scalar and the lattice only. The bulk collision operator is passed to `SuperLattice::new` and stored behind a private trait with one virtual call per row of cells (F14). Boundary cells use a table of dynamics chosen per cell. Accelerator back ends (Phase 2 and later) will replace the row kernel and the column storage; the `Platform` trait of v1.0 is designed when the second implementation exists.
+`SuperLattice<R, D>` is generic over the scalar and the lattice only. The bulk collision operator is passed to `SuperLattice::new` and stored behind a private trait with one virtual call per row of cells (F14). Boundary cells use a table of dynamics chosen per cell. `Backend { level, fast }` selects the instruction set and the kernel version of that row; `olb-platform-simd` runs it. The `Platform` trait of v1.0, which also has to cover column storage and halo exchange on a device, is designed in Phase 3 with the wgpu backend.
 
 Stable Rust only. `generic_const_exprs`, `portable_simd`, `autodiff` and `gpu_offload` are unstable as of Rust 1.100 and are not used; descriptor-sized arrays come from the associated type `Pops<R>`.
 
@@ -266,9 +281,9 @@ collide (bulk rows, then cells with other dynamics)
 ### 4.5 Kernel pipeline (`olb-codegen`)
 
 1. **Trace.** `Dynamics::collide` is instantiated with `R = Expr` on a symbolic cell. A model that branches on data does not compile because `Expr` does not implement `PartialOrd` into `bool`; it must use `select`.
-2. **Optimise.** *Exact* mode: hash-consing value numbering only (Prop. 10). *Fast* mode: algebraic rewriting with `egg`, constant folding, strength reduction.
-3. **Emit.** Rust source for scalar and SIMD (build time); WGSL (naga-validated); CUDA C (NVRTC at run time). Each emitter is a memory-access template plus a statement printer.
-4. **Cache.** Key = hash(SSA, backend, precision, access template version).
+2. **Optimise.** Value numbering plus the identities that hold bit by bit for finite numbers, signed zeros included (Prop. 10). *Exact* mode applies this to the collision as written, *fast* mode to the arrangement in `olb_dynamics::fast`, and there it also fuses products and sums (F19).
+3. **Emit.** Rust source, generic over a scalar or a SIMD register, written by the build script of `olb-kernels`. Planned: WGSL (naga-validated) and CUDA C (NVRTC at run time).
+4. **Cache.** Cargo caches build-time kernels. Kernels compiled at run time will need a key: hash(SSA, backend, precision, access template version).
 5. **Verify.** Each emitted kernel is compared with the traced reference on random cells: bitwise in exact mode on CPU, within T1′ otherwise.
 
 OpenLB's generated `*.cse.h` files are not translated. They serve as an expression-count reference for the optimiser.
@@ -281,8 +296,8 @@ OpenLB's generated `*.cse.h` files are not translated. They serve as an expressi
 
 | Target | Mechanism | Precision | Tier | Status of the Rust path |
 |---|---|---|---|---|
-| CPU scalar | generated Rust, rayon over blocks | f32, f64 | 0 | mature |
-| CPU SIMD (AVX2, AVX-512, NEON) | generated Rust over `pulp` with run-time dispatch | f32, f64 | 1 | mature |
+| CPU scalar | generated Rust, rayon over blocks | f32, f64 | 0 | **implemented** |
+| CPU SIMD (AVX2, AVX-512, NEON) | generated Rust over `core::arch` with run-time dispatch | f32, f64 | 1 | **implemented**; AVX2 measured, NEON tested in CI, AVX-512 compiled but not yet run |
 | GPU portable: NVIDIA, AMD, Intel, Apple, browser | WGSL through `wgpu` (Vulkan, Metal, DX12, WebGPU) | f32 only (WGSL has no f64) | 1 | mature; performance to be measured `[E]` |
 | GPU NVIDIA native | emitted CUDA C, NVRTC, `cudarc`; `cuMemMap` ring buffer | f32, f64 | 2 | mature host bindings |
 | GPU AMD native (HIP) | OpenLB `GPU_HIP` platform through `olb-platform-ffi` | f32, f64 | 3 | no maintained high-level Rust binding |
@@ -297,7 +312,7 @@ OpenLB's generated `*.cse.h` files are not translated. They serve as an expressi
 | Backend | Ring buffer | Fallback |
 |---|---|---|
 | CPU (Linux) | `memfd_create` + two `mmap(MAP_FIXED|MAP_SHARED)` via `rustix` | explicit modular index |
-| CPU (macOS) | `mach_vm_remap` or `shm_open` + two `mmap` | explicit modular index |
+| CPU (macOS) | `shm_open` + two `mmap` via `rustix` | explicit modular index |
 | CUDA | `cuMemAddressReserve` + two `cuMemMap` | two-range copy kernel |
 | wgpu | not available: one buffer of length `N`, offset passed as uniform, index `(n + s) mod N` computed in the shader | — |
 
@@ -440,7 +455,7 @@ Each pack ships cases, parameter libraries, functors and report templates; it ad
 
 ## 10. Adopted components
 
-**In use since Phase 1** (everything else in the table below is planned):
+**In use** (everything else in the table below is planned):
 
 | Crate | Version | Licence | Role |
 |---|---|---|---|
@@ -449,20 +464,21 @@ Each pack ships cases, parameter libraries, functors and report templates; it ad
 | toml | 1.2 | MIT/Apache-2.0 | case files (`olb-case`) |
 | thiserror | 2.0 | MIT/Apache-2.0 | error types |
 | clap | 4.6 | MIT/Apache-2.0 | command line (`olb-cli`) |
+| rustix | 1.1 | Apache-2.0 WITH LLVM-exception, Apache-2.0 or MIT | memory mapping (`olb-vmem`); processor time in the benchmark |
 
 Versions observed on 2026-12-20. "Vendored" means a shallow clone exists in `vendors/` for reference.
 
 | Area | Component | Version | Licence | Role | Vendored |
 |---|---|---|---|---|---|
 | Threads | rayon | 1.12 | MIT/Apache-2.0 | block parallelism | |
-| SIMD | pulp | 0.22 | MIT | run-time dispatched SIMD | ✓ |
+| SIMD | pulp | 0.22 | MIT | not adopted: 300 lines over `core::arch` suffice | ✓ |
 | GPU portable | wgpu, naga | 31.0 | MIT/Apache-2.0 | portable backend | ✓ |
 | GPU CUDA | cudarc | 0.19 | MIT/Apache-2.0 | driver and NVRTC bindings | ✓ |
 | GPU DSL | CubeCL | 0.11 | MIT/Apache-2.0 | reference for branchy kernels | ✓ |
 | GPU research | NVIDIA cuda-rust (cuda-oxide) | 0.5 | Apache-2.0 | watch item | ✓ |
 | MPI | rsmpi (`mpi`) | 0.8 | MIT/Apache-2.0 | communicator | ✓ |
 | Ring buffer | vmcircbuffer | 0.0.16 | Apache-2.0 | reference for `olb-vmem` | ✓ |
-| Optimiser | egg | 0.11 | MIT | fast-mode rewriting | ✓ |
+| Optimiser | egg | 0.11 | MIT | not adopted (F19) | ✓ |
 | Arrays | hybrid-array, typenum | 0.4, 1.20 | MIT/Apache-2.0 | only if `Pops<R>` proves insufficient | |
 | Geometry | parry3d, stl_io | 0.31, 0.11 | Apache-2.0, MIT | mesh queries, STL | |
 | Medical imaging | dicom-rs, nifti-rs | 0.10, 0.18 | MIT/Apache-2.0 | mask import | |
@@ -556,7 +572,7 @@ Per unit: packet (upstream source, O2 traces, contract) → tests first → impl
 |---|---|---|
 | T0 | Combinatorial data: decomposition, material numbers, halo index maps | exact |
 | T1 | Populations and statistics after 1–100 steps, scalar CPU f64, exact optimiser mode, no FMA contraction, `Order::Upstream` | bitwise against OpenLB SISD |
-| T1′ | Same, other backends or fast mode | relative ≤ 1e-5 (f32), ≤ 1e-12 (f64) |
+| T1′ | Same, other backends or fast mode | ≤ 1e-5 (f32), ≤ 1e-12 (f64), relative to the largest population of the cell: stored deviations from equilibrium may cancel to almost nothing |
 | T2 | Macroscopic fields in laminar cases | relative L2 ≤ 1e-6 (f64), ≤ 1e-3 (f32) |
 | T3 | Experimental order of convergence | within ±0.1 of OpenLB |
 | T4 | Statistical quantities | within the oracle's own spread (O6) |
@@ -569,7 +585,8 @@ Tolerances T1′–T5 are proposals `[E]` until O6 has measured the oracle's own
 
 | Job | Runs | Needs OpenLB |
 |---|---|---|
-| gate | format, layers, lints, unit, golden, lock-step and property tests; physics tests in release mode | no: golden data is committed under `tests/golden/` |
+| gate | on Linux (x86-64) and macOS (ARM): format, layers, lints, unit, golden, lock-step and property tests; physics tests in release mode | no: golden data is committed under `tests/golden/` |
+| miri | `olb-vmem` and `olb-field` under Miri, on ordinary memory: Miri cannot map files twice | no |
 | oracle | fetches the pinned commit, runs the proofs, rebuilds the oracle with GCC, records again and compares with the committed files | yes |
 
 ---
@@ -584,8 +601,8 @@ Phases are ordered by dependency and closed by gates, not by dates. The week est
 |---|---|---|---|
 | 0 Foundations | workspace, CI, oracle, `olb-core`, `olb-descriptor`, `olb-cell`, `olb-dynamics` | **G0**, below | **implemented** |
 | 1 Skeleton | `olb-field`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`; shared-memory blocks | **G1**, below | **implemented** |
-| 2 Kernels | `olb-codegen` (exact, then fast), SIMD, `olb-vmem`, load balancer; Bouzidi walls and force evaluation | **G2** ≥ 0.95× OpenLB SIMD on P1; C5 and C6 pass; T1 still bitwise in exact mode | next |
-| 3 Portable GPU and control plane | wgpu backend, `olb-serve`, `olb-agent`, Studio, TUI | **G3** ≥ 0.8× OpenLB CUDA f32 on the same NVIDIA device through wgpu, or the measured gap is documented and native CUDA is pulled forward; A1, V1 pass | |
+| 2 Kernels | `olb-codegen` (exact, then fast), SIMD, `olb-vmem`, load balancer; Bouzidi walls and force evaluation | **G2**, below | **implemented** |
+| 3 Portable GPU and control plane | wgpu backend, `olb-serve`, `olb-agent`, Studio, TUI | **G3** ≥ 0.8× OpenLB CUDA f32 on the same NVIDIA device through wgpu, or the measured gap is documented and native CUDA is pulled forward; A1, V1 pass | next |
 | 4 Production core | MPI, Tier 1 models, STL and masks, first `olb-bio` and `olb-cosmo` cases, Zarr, `olb-viz` | **G4** H1–H4, B1–B3 pass; P2 efficiency within 5 % of OpenLB | |
 | 5 Native GPU and intelligence | CUDA native, `olb-ad`, `olb-ml` with guard, `olb-data`, Smiley language plane | **G5** ≥ 0.95× OpenLB CUDA; M1–M4, A2–A5 pass | |
 | 6 Breadth | multiphase, free surface, particles, FSI, refinement, UQ, optimisation; packs complete | **G6** remaining H, B, C cases pass | |
@@ -617,22 +634,35 @@ A gate that fails triggers its pre-agreed alternative (Section 14), not a schedu
 | C4 cavity at Re = 100 against Ghia et al.: relative L2 error below 2 % at 64 cells | same |
 | P1 measured next to OpenLB (no target in this phase) | `cargo xtask bench P1`, `docs/benchmarks.md` |
 
-### 13.4 Phase 2 work packets
+### 13.4 Gate G2
 
-Packets in one row group touch different crates and can be worked on at the same time.
+| Criterion | Evidence |
+|---|---|
+| P1 ≥ 0.95× OpenLB SIMD on the same machine, f32 and f64 | `cargo xtask bench P1 0 64 128`, `docs/benchmarks.md` |
+| T1 still bitwise, now with the generated SIMD kernels | `olb-boundary`: `tests/lockstep.rs`; `olb-kernels`, `olb-platform-simd` tests |
+| Fast kernels are the same formulas: equal in rational arithmetic, T1′ in floating point; at most as many operations as upstream's generated kernels | `olb-dynamics`: `tests/properties.rs`; `olb-kernels`: `tests/kernels.rs`; `docs/benchmarks.md` |
+| Curved walls, resting and moving, and the force on the body bitwise equal to OpenLB on D2Q9 and D3Q19 | `olb-boundary`: `tests/bouzidi.rs` |
+| C5 steady cylinder at Re = 20 on 10 cells per diameter: drag within 2.5 %, lift within 0.001 of the reference | `olb-case`: `tests/physics.rs` |
+| C5 vortex shedding at Re = 100: Strouhal number within 2 %, largest drag within 3 %, largest lift within 6 % | same |
+| C6 backward-facing step at Re = 200: reattachment within 5 % | same |
+| P10 load balancer within Graham's bound; drag independent of the blocks | `olb-geometry`: `balance.rs`; `olb-case` |
+
+Two of the four instruction sets have run: AVX2 on the reference machine and NEON in CI. The machine that measured P1 was not idle (see `docs/benchmarks.md`).
+
+### 13.5 Phase 3 work packets
 
 | Packet | Content | Done when |
 |---|---|---|
-| 2.1 Bench baseline | OpenLB SIMD build in `xtask oracle`; P1 at 64³ to 256³; report file per machine | numbers for f32 and f64 in `docs/benchmarks.md` |
-| 2.2 Trace to SSA | `olb-codegen`: `Traced` → SSA with value numbering; scalar Rust emitter | emitted kernels bitwise equal to the generic ones for every model and lattice |
-| 2.3 `olb-vmem` | double-mapped ring buffer for Linux and macOS, modular fallback | Miri and property tests; `CyclicColumn` tests pass on both |
-| 2.4 Force and curved walls | Bouzidi operator, momentum exchange, drag and lift functors | golden data first; T1 |
-| 2.5 SIMD | `olb-platform-simd`: AVX2, AVX-512, NEON emitters over the SSA | T1′ in all modes; bitwise in exact mode without FMA |
-| 2.6 Fast mode | algebraic rewriting with an operation-count report against `*.cse.h` | T1′; counts within 10 % of upstream |
-| 2.7 Sparse and balanced | sparse blocks, load balancer | P10; `cylinder2d` in several blocks |
-| 2.8 Gate | C5 `cylinder2d` drag, lift, Strouhal; C6 `bstep2d`; P1 | G2 |
+| 3.1 Device seam | `Platform` trait: columns, row kernel, halo exchange, operators; the CPU path moves behind it | gate G2 still passes, P1 unchanged within 2 % |
+| 3.2 WGSL emitter | statement printer over the SSA of `olb-codegen`, validated by naga | every model and lattice validates; f32 results of a software adapter in T1′ |
+| 3.3 `olb-platform-wgpu` | buffers with an offset per population, collision, streaming, bounce-back, local and Bouzidi walls | cross-backend lock-step T1′ on the set-ups of G1; C1, C4, C5 pass on the GPU |
+| 3.4 GPU benchmark | P1 against OpenLB CUDA f32 on one NVIDIA device; Apple and AMD for information | G3 throughput, or the measured gap and a decision on native CUDA. Needs hardware (O4) |
+| 3.5 `olb-serve` | REST and WebSocket: submit, watch, stop, fetch fields; budget per run | a run started over the network has the bits of `olb run` |
+| 3.6 `olb-agent` | MCP server over `olb-serve`: check, run, compare; policy and provenance | A1: a zero-shot case set-up passes `check` and its reference |
+| 3.7 Terminal and Studio | `olb-tui`; Tauri shell with charts and slices | V1: 256³ slice at ≥ 30 frames per second |
+| 3.8 Gate | independent review, P1, A1, V1 | G3 |
 
-Order: 2.1 to 2.4 first, then 2.5 to 2.7, then 2.8.
+Order: 3.1 first. Then 3.2 to 3.4 and 3.5 to 3.7 are two independent tracks.
 
 ---
 
@@ -642,7 +672,7 @@ Order: 2.1 to 2.4 first, then 2.5 to 2.7, then 2.8.
 |---|---|---|---|---|
 | R1 | wgpu compute throughput below target (bounds checks, no virtual-memory ring) | Medium | High | measured at G3; CUDA native pulled forward; FFI to OpenLB CUDA as fallback |
 | R2 | Numerical drift introduced during AI-assisted translation | Medium | Very high | T1 bitwise tests, lock-step, hold-out cases, independent review |
-| R3 | Monomorphisation compile time | High | Medium | occurred in Phase 1 (F14); solved by one virtual call per row of cells |
+| R3 | Monomorphisation compile time | High | Medium | occurred in Phase 1 (F14); solved by one virtual call per row of cells. With all kernels a release build of `olb` takes about three minutes on four busy cores |
 | R4 | Smiley field plane not available | Medium | Medium | `ort` backend behind the same trait from the start |
 | R5 | No Rust path to HIP, SYCL, TPU | Certain | Medium | FFI for HIP and SYCL; TPU limited to served inference |
 | R6 | Licence: GPL-3.0-or-later decision, medical and cosmetic data confidentiality | Low | High | legal review (O1); local-only inference; policy engine |
@@ -661,4 +691,5 @@ Order: 2.1 to 2.4 first, then 2.5 to 2.7, then 2.8.
 | O3 | CUDA native before or after the control plane | after, unless G3 fails | Architect |
 | O4 | Hardware for gates G5 and G7 | reserve one NVIDIA node early; G7 is conditional on access | Management |
 | O6 | Report F11 (forced TRT) to the OpenLB developers | yes, with the rational-arithmetic proof | Maintainers |
+| O7 | Report F17 (distance to circle and sphere) to the OpenLB developers | yes | Maintainers |
 | O5 | Regulatory positioning of `olb-bio` | research use only until a quality system exists | Management |

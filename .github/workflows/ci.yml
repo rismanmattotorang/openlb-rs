@@ -37,6 +37,15 @@ jobs:
       - run: python3 -I proofs/verify_propositions.py
       - run: cargo xtask oracle verify
 
+  # Undefined behaviour in the unsafe ring buffer and what is built on it.
+  miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install nightly --profile minimal --component miri,rust-src
+      - run: cargo +nightly miri test -p olb-vmem -p olb-field
+
   dependencies:
     runs-on: ubuntu-latest
     steps:

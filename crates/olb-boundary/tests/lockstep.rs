@@ -6,11 +6,11 @@ use olb_core::units::Length;
 use olb_descriptor::*;
 use olb_dynamics::*;
 use olb_geometry::{CuboidDecomposition, Point, SuperGeometry};
-use olb_lattice::{Order, SuperLattice};
+use olb_lattice::{CompiledLattice, Kernels, Order, SuperLattice};
 use olb_testkit::{Golden, Hash, assert_bits, at};
 
 /// Rebuild the recorded set-up on any decomposition.
-fn build<D: NavierStokes, K: Collision<f64>, M: Collision<f64>>(
+fn build<D: CompiledLattice, K: Collision<f64> + Kernels<D>, M: Collision<f64>>(
     g: &Golden,
     boundaries: &[(u16, Boundary)],
     parts: [usize; 3],
@@ -47,7 +47,7 @@ fn build<D: NavierStokes, K: Collision<f64>, M: Collision<f64>>(
     lattice
 }
 
-fn hash<D: NavierStokes>(l: &SuperLattice<f64, D>) -> u64 {
+fn hash<D: CompiledLattice>(l: &SuperLattice<f64, D>) -> u64 {
     let mut h = Hash::default();
     for r in l.spec().iter() {
         l.populations(r)
@@ -60,7 +60,7 @@ fn hash<D: NavierStokes>(l: &SuperLattice<f64, D>) -> u64 {
 }
 
 /// `K` collides the bulk and `M` the walls.
-fn lockstep<D: NavierStokes, K: Collision<f64>, M: Collision<f64>>(
+fn lockstep<D: CompiledLattice, K: Collision<f64> + Kernels<D>, M: Collision<f64>>(
     case: &str,
     boundaries: &[(u16, Boundary)],
 ) {
@@ -109,7 +109,11 @@ fn lockstep<D: NavierStokes, K: Collision<f64>, M: Collision<f64>>(
 }
 
 /// Theorem 7: in deterministic order the result does not depend on the decomposition.
-fn decomposition_independent<D: NavierStokes, K: Collision<f64>, M: Collision<f64>>(
+fn decomposition_independent<
+    D: CompiledLattice,
+    K: Collision<f64> + Kernels<D>,
+    M: Collision<f64>,
+>(
     g: &Golden,
     boundaries: &[(u16, Boundary)],
     unit: &str,
@@ -128,7 +132,7 @@ fn decomposition_independent<D: NavierStokes, K: Collision<f64>, M: Collision<f6
     }
 }
 
-fn bulk<D: NavierStokes>() {
+fn bulk<D: CompiledLattice>() {
     lockstep::<D, Bgk, Bgk>("periodic_bgk", &[]);
     lockstep::<D, ConstRhoBgk, ConstRhoBgk>("periodic_const_rho_bgk", &[]);
     lockstep::<D, Trt, Bgk>("periodic_trt", &[]);
@@ -137,12 +141,12 @@ fn bulk<D: NavierStokes>() {
     lockstep::<D, Guo<SmagorinskyBgk>, Bgk>("periodic_smagorinsky_forced_bgk", &[]);
 }
 
-fn bounce_back<D: NavierStokes>() {
+fn bounce_back<D: CompiledLattice>() {
     lockstep::<D, Guo<Bgk>, Bgk>("channel_bounce_back_forced", &[(2, BounceBack)]);
     lockstep::<D, Guo<Bgk>, Bgk>("obstacle_bounce_back_forced", &[(2, BounceBack)]);
 }
 
-fn velocity<D: NavierStokes>() {
+fn velocity<D: CompiledLattice>() {
     lockstep::<D, Bgk, Bgk>("box_interpolated_bgk", &[(2, InterpolatedVelocity)]);
     lockstep::<D, ConstRhoBgk, ConstRhoBgk>(
         "box_interpolated_const_rho_bgk",
@@ -154,7 +158,7 @@ fn velocity<D: NavierStokes>() {
     lockstep::<D, Bgk, Bgk>("channel_interpolated_bgk", &[(2, InterpolatedVelocity)]);
 }
 
-fn pressure<D: NavierStokes>() {
+fn pressure<D: CompiledLattice>() {
     for axis in ["x", "y"] {
         let set = |v, p| [(2, v), (3, v), (4, p)];
         lockstep::<D, Bgk, Bgk>(
@@ -213,7 +217,7 @@ fn unsupported_cells_are_an_error() {
 /// cells, that order must still equal OpenLB bitwise; the levels themselves must be kept.
 #[test]
 fn deterministic_order_equals_upstream_without_interaction() {
-    fn check<D: NavierStokes>(case: &str, boundaries: &[(u16, Boundary)]) {
+    fn check<D: CompiledLattice>(case: &str, boundaries: &[(u16, Boundary)]) {
         let g = Golden::load(&format!("lockstep/{}/{case}", D::NAME));
         let mut l = build::<D, Bgk, Bgk>(&g, boundaries, [2, 1, 1]);
         l.order = Order::Deterministic;

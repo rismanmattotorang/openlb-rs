@@ -1,0 +1,49 @@
+# Flow over a backward-facing step, after the experiment of Armaly et al. (1983).
+# Upstream example: examples/laminar/bstep2d
+#
+# Step, inlet and channel are 16, 17 and 33 units high, which gives the expansion ratio 1.942
+# of the experiment with whole cells. Re = 200 is based on the mean inflow velocity and twice
+# the inlet height, as in the experiment, where the flow reattaches 5.0 step heights behind
+# the step (value as in the verification manual of Ansys Fluent, case VMFL064).
+name = "bstep2d"
+description = "Backward-facing step at Re = 200"
+lattice = "D2Q9"
+
+[physics]
+length = 0.0104125    # twice the inlet height, m
+velocity = 1.5        # peak inflow velocity, m/s; the mean is 1
+viscosity = 5.20625e-5
+
+[numerics]
+resolution = 34       # a multiple of 34
+lattice_velocity = 0.1
+collision = "trt"
+
+[domain]
+size = [0.1225, 0.01010625]
+walls = "bounce_back"
+
+[[obstacle]]
+shape = "cuboid"
+origin = [0.0, 0.0, 0.0]
+size = [0.0245, 0.0049, 0.0]
+
+[[opening]]
+face = "x-"
+velocity = [1.5, 0.0, 0.0]
+profile = "parabolic"
+method = "local"      # as upstream; with the interpolated inflow this case is unstable
+
+[[opening]]
+face = "x+"
+pressure = 0.0
+method = "local"
+
+[reattachment]
+obstacle = 0
+
+[run]
+max_time = 2.0
+interval = 0.02
+start_up = 0.4
+residual = 1e-6

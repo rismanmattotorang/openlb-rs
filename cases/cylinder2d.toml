@@ -1,0 +1,48 @@
+# Flow around a cylinder in a channel, benchmark 2D-1 of Schäfer and Turek (1996).
+# Upstream example: examples/laminar/cylinder2d
+#
+# Reference (Nabh, high-order spectral method, on the FeatFlow benchmark site of TU Dortmund):
+# drag coefficient 5.5795, lift coefficient 0.010619.
+name = "cylinder2d"
+description = "Flow around a cylinder at Re = 20"
+lattice = "D2Q9"
+
+[physics]
+length = 0.1          # cylinder diameter, m
+velocity = 0.3        # peak inflow velocity, m/s; the mean is 0.2
+viscosity = 1e-3
+
+[numerics]
+resolution = 20
+lattice_velocity = 0.03   # the compressibility error grows with its square
+collision = "trt"
+
+[domain]
+size = [2.2, 0.41]
+walls = "bounce_back"
+
+[[obstacle]]
+shape = "sphere"      # a circle in two dimensions
+center = [0.2, 0.2, 0.0]
+radius = 0.05
+curved = true
+
+[[opening]]
+face = "x-"
+velocity = [0.3, 0.0, 0.0]
+profile = "parabolic"
+
+[[opening]]
+face = "x+"
+pressure = 0.0
+
+[force]
+obstacle = 0
+velocity = 0.2        # mean inflow velocity
+area = 0.1            # diameter
+
+[run]
+max_time = 20.0
+interval = 0.5
+start_up = 10.0       # slow enough to excite no sound
+residual = 1e-5

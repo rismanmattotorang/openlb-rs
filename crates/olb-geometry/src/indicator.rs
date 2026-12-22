@@ -56,6 +56,67 @@ pub enum Shape {
     },
 }
 
+/// A body whose surface can be hit by a ray.
+pub trait Surface: Indicator {
+    /// Distance from `from` along `direction` to the surface.
+    ///
+    /// The default looks for a crossing between `from`, which must be outside, and
+    /// `from + direction`, which must be inside, by bisection to machine precision.
+    fn distance(&self, from: Point, direction: Point) -> Option<Length> {
+        let (a, v) = (from.si(), direction.si());
+        let at = |s: f64| Point(std::array::from_fn(|d| Length::new(a[d] + s * v[d])));
+        if self.contains(at(0.0)) || !self.contains(at(1.0)) {
+            return None;
+        }
+        let (mut outside, mut inside) = (0.0, 1.0);
+        for _ in 0..52 {
+            let middle = 0.5 * (outside + inside);
+            if self.contains(at(middle)) {
+                inside = middle;
+            } else {
+                outside = middle;
+            }
+        }
+        let norm = v.iter().map(|v| v * v).sum::<f64>().sqrt();
+        Some(Length::new(inside * norm))
+    }
+}
+
+impl<F: Fn(Point) -> bool + Send + Sync> Surface for F {}
+
+impl Surface for Shape {
+    fn distance(&self, from: Point, direction: Point) -> Option<Length> {
+        match *self {
+            Self::Sphere { center, radius } => sphere_distance(center, radius, from, direction),
+            // the default through a closure: a trait method cannot call its own default
+            _ => (|p: Point| self.contains(p)).distance(from, direction),
+        }
+    }
+}
+
+/// In two dimensions this is the circle. Unlike upstream it does not report distance zero
+/// when the length of `direction` happens to equal the radius (finding F17).
+///
+/// Upstream: IndicatorCircle2D::distance and IndicatorSphere3D::distance in
+/// src/functors/analytical/indicator/indicatorF{2,3}D.hh @ 11b5b76e
+fn sphere_distance(center: Point, radius: Length, from: Point, v: Point) -> Option<Length> {
+    let (o, r, x, v) = (center.si(), radius.si(), from.si(), v.si());
+    let norm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let p: [f64; 3] = std::array::from_fn(|d| x[d] - o[d]);
+    let b = 2.0 * (p[0] * v[0] + p[1] * v[1] + p[2] * v[2]) / norm;
+    let c = -(r * r) + p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+    let d = b * b - 4.0 * c;
+    if d < 0.0 {
+        return None;
+    }
+    let (far, near) = ((-b + d.sqrt()) * 0.5, (-b - d.sqrt()) * 0.5);
+    if near >= 0.0 {
+        Some(Length::new(near))
+    } else {
+        (far > 0.0).then(|| Length::new(far))
+    }
+}
+
 /// Absolute tolerance scaled to the magnitude of `v`. A cell centre that lies on a face up
 /// to rounding must count as inside, otherwise walls get holes.
 fn tolerance(v: f64) -> f64 {
@@ -108,6 +169,39 @@ impl<F: Fn(Point) -> bool + Send + Sync> Indicator for F {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Closed form and bisection agree, and both hit the surface.
+    #[test]
+    fn distances_end_on_the_surface() {
+        let r = Length::new(0.5);
+        let ball = Shape::Sphere {
+            center: Point::new(0.1, 0.2, 0.3),
+            radius: r,
+        };
+        let (from, direction) = (Point::new(0.75, 0.3, 0.3), Point::new(-0.4, -0.3, 0.1));
+        let exact = ball.distance(from, direction).unwrap().si();
+        let search = (|p: Point| ball.contains(p)).distance(from, direction);
+        assert!((exact - search.unwrap().si()).abs() < 1e-10);
+        let away = Point::new(0.4, 0.3, 0.0);
+        assert!(ball.distance(from, away).is_none());
+
+        let tube = Shape::Cylinder {
+            from: Point::default(),
+            to: Point::new(0.0, 0.0, 2.0),
+            radius: r,
+        };
+        let d = tube.distance(Point::new(0.75, 0.0, 1.0), Point::new(-0.5, 0.0, 0.0));
+        assert!((d.unwrap().si() - 0.25).abs() < 1e-12);
+        let cube = Shape::Cuboid {
+            origin: Point::default(),
+            extent: Point::new(1.0, 1.0, 1.0),
+        };
+        let d = cube.distance(Point::new(1.3, 0.5, 0.5), Point::new(-0.4, 0.0, 0.0));
+        assert!((d.unwrap().si() - 0.3).abs() < 1e-11);
+        // a miss is no hit
+        let d = cube.distance(Point::new(1.3, 0.5, 0.5), Point::new(0.4, 0.0, 0.0));
+        assert!(d.is_none());
+    }
 
     #[test]
     fn faces_belong_to_the_shape() {

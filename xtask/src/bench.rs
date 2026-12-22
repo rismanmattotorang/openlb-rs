@@ -4,21 +4,36 @@
 use crate::oracle;
 use crate::sh::{Res, capture, root, run};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::process::Command;
 
 /// Both programs run this many times in alternation; the best rate of each counts. On a
 /// machine that is not idle this is far more stable than one long run.
-const ROUNDS: usize = 3;
+const ROUNDS: usize = 5;
 
+/// Contestants in the order of the report.
+const PROGRAMS: [&str; 4] = [
+    "openlb-sisd",
+    "openlb-simd",
+    "openlb-rs-exact",
+    "openlb-rs-fast",
+];
+
+type Rates = BTreeMap<(String, String), f64>;
+
+/// `bench P1 [steps] N...`: one table per edge length.
 pub fn p1(args: &[&str]) -> Res {
-    let number = |k: usize, default: usize| {
-        args.get(k)
-            .map_or(Ok(default), |a| a.parse().map_err(|e| format!("{a}: {e}")))
+    let mut numbers = Vec::new();
+    for a in args {
+        numbers.push(a.parse::<usize>().map_err(|e| format!("{a}: {e}"))?);
+    }
+    let (steps, sizes) = match numbers[..] {
+        [] => (0, vec![64]),
+        [n] => (0, vec![n]),
+        [steps, ref sizes @ ..] => (steps, sizes.to_vec()),
     };
-    let (n, steps): (usize, usize) = (number(0, 64)?, number(1, 20)?);
-    let upstream = oracle::build()?.join("bench_p1");
-    let target = root().join("target/native");
-    println!("building openlb-rs with target-cpu=native");
+    let upstream = oracle::build()?;
+    println!("building openlb-rs");
     run(Command::new("cargo")
         .args([
             "build",
@@ -27,16 +42,53 @@ pub fn p1(args: &[&str]) -> Res {
             "bench",
             "-p",
             "olb-lattice",
-            "--example",
-            "bench_p1",
         ])
-        .env("RUSTFLAGS", "-C target-cpu=native")
-        .env("CARGO_TARGET_DIR", &target)
+        .args(["--example", "bench_p1"])
+        .env("CARGO_TARGET_DIR", root().join("target/bench"))
         .current_dir(root()))?;
-    let ours = target.join("release/examples/bench_p1");
-    let mut best: BTreeMap<(String, String), f64> = BTreeMap::new();
+    let programs = [
+        upstream.join("bench_p1"),
+        upstream.join("bench_p1_simd"),
+        root().join("target/bench/release/examples/bench_p1"),
+    ];
+    println!("\nP1: closed box, D3Q19 BGK, bounce-back walls, one block, 1 thread.");
+    println!("Million cell updates per second of processor time, best of {ROUNDS} x 3 runs.");
+    println!("CPU: {}", cpu());
+    println!(
+        "\n| Edge | Scalar | {} | fast / SIMD | Load |",
+        PROGRAMS.join(" | ")
+    );
+    println!("|---|---|{}---|---|", "---|".repeat(PROGRAMS.len()));
+    for n in sizes {
+        // about 10 million updates per run unless told otherwise
+        let steps = if steps > 0 {
+            steps
+        } else {
+            (10_000_000 / n.pow(3)).clamp(3, 400)
+        };
+        let best = measure(&programs, n, steps)?;
+        for scalar in ["f64", "f32"] {
+            let rate = |who: &str| {
+                let key = (scalar.to_string(), who.to_string());
+                best.get(&key)
+                    .copied()
+                    .ok_or(format!("{who}: no result for {scalar}"))
+            };
+            let mut rates = String::new();
+            for who in PROGRAMS {
+                rates += &format!(" {:.1} |", rate(who)?);
+            }
+            let ratio = rate("openlb-rs-fast")? / rate("openlb-simd")?;
+            println!("| {n} | {scalar} |{rates} {ratio:.2} | {} |", load());
+        }
+    }
+    Ok(())
+}
+
+fn measure(programs: &[PathBuf], n: usize, steps: usize) -> Res<Rates> {
+    let mut best = Rates::new();
     for _ in 0..ROUNDS {
-        for program in [&upstream, &ours] {
+        for program in programs {
             let out = capture(
                 Command::new(program)
                     .args([n.to_string(), steps.to_string()])
@@ -49,21 +101,7 @@ pub fn p1(args: &[&str]) -> Res {
             }
         }
     }
-    println!(
-        "\nP1: closed box {n}^3, D3Q19 BGK, bounce-back walls, 1 thread, best of {ROUNDS} x 3 x {steps} steps"
-    );
-    println!("CPU: {}   load: {}", cpu(), load());
-    let get = |who: &str, scalar: &str| best.get(&(scalar.to_string(), who.to_string())).copied();
-    for scalar in ["f64", "f32"] {
-        let (Some(a), Some(b)) = (get("openlb-sisd", scalar), get("openlb-rs", scalar)) else {
-            return Err(format!("no result for {scalar}"));
-        };
-        println!(
-            "{scalar}   OpenLB SISD {a:7.2} MLUPS   openlb-rs {b:7.2} MLUPS   ratio {:.2}",
-            b / a
-        );
-    }
-    Ok(())
+    Ok(best)
 }
 
 /// `RESULT <program> <scalar> <n> <steps> <mlups>`

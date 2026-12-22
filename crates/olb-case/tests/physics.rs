@@ -5,20 +5,35 @@
 use olb_case::{Case, CaseError, Options, Report};
 use olb_cell::Params;
 use olb_core::units::{Length, Time, Velocity, Viscosity};
-use olb_descriptor::{D2Q9, D3Q19, NavierStokes};
+use olb_descriptor::{D2Q9, D3Q19};
 use olb_dynamics::{Bgk, Collision, Rlb, Trt};
 use olb_functors::{ErrorNorms, order_of_convergence, taylor_green};
-use olb_lattice::{BlockSpec, DynamicsId, LatticeSpec, SuperLattice};
+use olb_lattice::{BlockSpec, CompiledLattice, DynamicsId, Kernels, LatticeSpec, SuperLattice};
 
 const POISEUILLE: &str = include_str!("../../../cases/poiseuille2d.toml");
 const OPEN: &str = include_str!("../../../cases/poiseuille2d_open.toml");
 const CAVITY: &str = include_str!("../../../cases/cavity2d.toml");
 const SPHERE: &str = include_str!("../../../cases/sphere3d.toml");
+const CYLINDER: &str = include_str!("../../../cases/cylinder2d.toml");
+const SHEDDING: &str = include_str!("../../../cases/cylinder2d_unsteady.toml");
+const STEP: &str = include_str!("../../../cases/bstep2d.toml");
 const CAVITY3D: &str = include_str!("../../../cases/cavity3d.toml");
+
+/// On these small grids a second thread costs more than it computes.
+fn run_blocks(case: &Case, blocks: usize) -> Report {
+    let options = Options {
+        blocks,
+        ..Default::default()
+    };
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build();
+    pool.unwrap()
+        .install(|| case.run(&options, &mut |_| {}))
+        .unwrap()
+}
 
 fn run(text: &str, resolution: usize) -> Report {
     let case = Case::from_toml(text).unwrap().with_resolution(resolution);
-    case.run(&Options::default(), &mut |_| {}).unwrap()
+    run_blocks(&case, 1)
 }
 
 fn l2(text: &str, resolution: usize) -> f64 {
@@ -68,7 +83,52 @@ fn cavity_matches_ghia() {
     assert!(e < 0.02, "{e:e}");
 }
 
-fn vortex<D: NavierStokes, K: Collision<f64>>(bulk: K, n: usize) -> f64 {
+/// C5, steady: Schäfer and Turek 2D-1. Drag 5.5795 and lift 0.010619 (Nabh).
+#[test]
+#[ignore = "physics"]
+fn cylinder_drag_and_lift() {
+    // half the resolution of the case file: a tenth of the time, an error of 1.5 %
+    let report = run(CYLINDER, 10);
+    let f = report.force.expect("the case measures a force");
+    assert!((f.drag / 5.5795 - 1.0).abs() < 0.025, "{f:?}");
+    assert!((f.lift - 0.010619).abs() < 0.001, "{f:?}");
+    assert!(f.oscillation.is_none(), "{f:?}");
+}
+
+/// What the curved wall is for: on the same grid a staircase has over twice the error.
+#[test]
+#[ignore = "physics"]
+fn a_staircase_cylinder_is_worse() {
+    let error = |text: &str| (run(text, 10).force.unwrap().drag / 5.5795 - 1.0).abs();
+    let stairs = error(&CYLINDER.replace("curved = true", ""));
+    let curved = error(CYLINDER);
+    assert!(stairs > 2.0 * curved, "{stairs} {curved}");
+}
+
+/// C5, unsteady: Schäfer and Turek 2D-2. Strouhal number 0.302, largest drag 3.22 and
+/// largest lift 0.986 (FeatFlow). Several blocks.
+#[test]
+#[ignore = "physics"]
+fn cylinder_sheds_vortices() {
+    let case = Case::from_toml(SHEDDING).unwrap();
+    let f = run_blocks(&case, 6).force.unwrap();
+    let o = f.oscillation.expect("the wake oscillates");
+    assert!((o.frequency / 0.302 - 1.0).abs() < 0.02, "{f:?}");
+    assert!((f.max_drag.unwrap() / 3.22 - 1.0).abs() < 0.03, "{f:?}");
+    assert!((o.max / 0.986 - 1.0).abs() < 0.06, "{f:?}");
+}
+
+/// C6: the flow of Armaly et al. reattaches 5.0 step heights behind the step.
+#[test]
+#[ignore = "physics"]
+fn flow_reattaches_behind_the_step() {
+    let report = run(STEP, 34);
+    assert!(report.converged);
+    let x = report.reattachment.expect("the case measures it");
+    assert!((x / 5.0 - 1.0).abs() < 0.05, "{x}");
+}
+
+fn vortex<D: CompiledLattice, K: Collision<f64> + Kernels<D>>(bulk: K, n: usize) -> f64 {
     let (nu, tau, end) = (0.05, 0.8, 1.0);
     let dx = 1.0 / n as f64;
     let dt = (tau - 0.5) / 3.0 * dx * dx / nu;
@@ -122,7 +182,7 @@ fn vortex<D: NavierStokes, K: Collision<f64>>(bulk: K, n: usize) -> f64 {
 #[test]
 #[ignore = "physics"]
 fn taylor_green_decays_with_second_order() {
-    fn check<D: NavierStokes, K: Collision<f64> + Copy>(k: K, coarse: usize) {
+    fn check<D: CompiledLattice, K: Collision<f64> + Kernels<D>>(k: K, coarse: usize) {
         let (a, b) = (vortex::<D, K>(k, coarse), vortex::<D, K>(k, 2 * coarse));
         let order = order_of_convergence(a, b, 2.0);
         println!("{} {} order {order:.3}: {a:.3e} {b:.3e}", D::NAME, K::NAME);
@@ -203,6 +263,30 @@ fn blocks_and_restart_do_not_change_the_result() {
     assert!(whole == resumed, "restart");
 }
 
+/// The curved wall and the force do not depend on the blocks either.
+#[test]
+fn a_cylinder_in_blocks_has_the_same_drag() {
+    let text = CYLINDER
+        .replace("max_time = 20.0", "max_time = 0.6")
+        .replace("start_up = 10.0", "start_up = 0.3");
+    let case = Case::from_toml(&text).unwrap().with_resolution(10);
+    let run = |blocks| {
+        let f = run_blocks(&case, blocks).force.unwrap();
+        [f.drag.to_bits(), f.lift.to_bits()]
+    };
+    let one = run(1);
+    assert_eq!(run(4), one);
+    assert_eq!(run(9), one);
+}
+
+/// The fast kernels solve the same equations: the result differs by rounding only.
+#[test]
+fn the_fast_optimiser_changes_only_rounding() {
+    let fast = POISEUILLE.replace("collision =", "optimiser = \"fast\"\ncollision =");
+    let e = l2(&fast, 12);
+    assert!(e < 1e-6, "{e:e}");
+}
+
 /// The residual compares whole intervals, also when a run was interrupted inside one.
 #[test]
 fn a_resumed_run_converges_at_the_same_step() {
@@ -247,7 +331,9 @@ fn a_resumed_run_converges_at_the_same_step() {
 /// Bounce-back walls stand exactly where the case file puts them.
 #[test]
 fn the_simulated_domain_is_the_requested_one() {
-    for text in [POISEUILLE, OPEN, CAVITY, SPHERE, CAVITY3D] {
+    for text in [
+        POISEUILLE, OPEN, CAVITY, SPHERE, CAVITY3D, CYLINDER, SHEDDING, STEP,
+    ] {
         let check = Case::from_toml(text).unwrap().check().unwrap();
         assert!(check.warnings.is_empty(), "{:?}", check.warnings);
     }
@@ -315,17 +401,72 @@ fn misleading_cases_are_refused() {
         "obstacle 0",
     );
     refused(
+        CYLINDER.replace("obstacle = 0", "obstacle = 1"),
+        "no obstacle 1",
+    );
+    refused(
+        CYLINDER.replace("area = 0.1", "area = 0.0"),
+        "velocity, area and length",
+    );
+    refused(
         SPHERE.replace("[0.25, 0.2, 0.2]", "[2.5, 0.2, 0.2]"),
         "no fluid cell",
     );
     refused(free.clone() + "max_memory_gib = 1e-6", "GiB");
     let disc = "\n[[obstacle]]\nshape = \"sphere\"\ncenter = [0.5, 0.5, 0.0]\nradius = 0.2\n";
     refused(free + disc, "bounce_back");
+    let refused = |text: &str, from: &str, to: &str, reason: &str| {
+        assert!(text.contains(from), "{from}");
+        refused(text.replacen(from, to, 1), reason);
+    };
+    refused(CYLINDER, "start_up = 10", "start_up = 40", "shorter");
+    refused(CYLINDER, "[0.2, 0.2, 0.0]", "[0.2, 0.2, 0.04]", "third");
+    let twin = "[[obstacle]]\nshape = \"sphere\"\ncenter = [0.25, 0.2, 0.0]\nradius = 0.05\n\n[force]\nobstacle = 1 #";
+    refused(CYLINDER, "[force]\nobstacle = 0", twin, "covers");
+    let ceiling = "origin = [0.0, 0.5, 0.0]";
+    refused(STEP, "origin = [0.0, 0.0, 0.0]", ceiling, "lower y wall");
+}
+
+/// A body on a periodic face would lose its other half.
+#[test]
+fn bodies_across_periodic_faces_are_refused() {
+    let channel = POISEUILLE
+        .replace("reference = \"poiseuille\"", "")
+        .replace("size = [0.2, 1.0]", "size = [1.0, 1.0]");
+    let body = |x: f64| {
+        let text = format!(
+            "{channel}\n[[obstacle]]\nshape = \"sphere\"\ncenter = [{x}, 0.5, 0.0]\nradius = 0.2\ncurved = true\n"
+        );
+        let case = Case::from_toml(&text).unwrap().with_resolution(20);
+        case.check().map_err(|e| e.to_string())
+    };
+    let error = body(0.0).unwrap_err();
+    assert!(error.contains("periodic x"), "{error}");
+    assert!(body(0.5).unwrap().warnings.is_empty());
+}
+
+/// A body on the wall is allowed, but the user hears what that means.
+#[test]
+fn the_check_names_incomplete_forces_and_walls() {
+    let clear = Case::from_toml(CYLINDER).unwrap().with_resolution(20);
+    assert!(clear.check().unwrap().warnings.is_empty());
+    let low = CYLINDER.replace("[0.2, 0.2, 0.0]", "[0.2, 0.04, 0.0]");
+    let warnings = Case::from_toml(&low)
+        .unwrap()
+        .with_resolution(20)
+        .check()
+        .unwrap()
+        .warnings
+        .join(" ");
+    assert!(warnings.contains("half-way bounce-back"), "{warnings}");
+    assert!(warnings.contains("reference pressure"), "{warnings}");
 }
 
 #[test]
 fn every_case_file_passes_the_check() {
-    for text in [POISEUILLE, OPEN, CAVITY, SPHERE, CAVITY3D] {
+    for text in [
+        POISEUILLE, OPEN, CAVITY, SPHERE, CAVITY3D, CYLINDER, SHEDDING, STEP,
+    ] {
         Case::from_toml(text).unwrap().check().unwrap();
     }
 }

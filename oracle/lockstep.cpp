@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Lock-step recorder: small lattices, populations after every step.
-// Compiled once per dimension: -DORACLE_DIM=2 | 3
+// Compiled once per dimension: -DORACLE_DIM=2 | 3, and once more with -DORACLE_CURVED for
+// the cases with a curved wall
 #include "common.h"
 
 using namespace olb;
@@ -40,6 +41,10 @@ struct Setup {
   int steps = 20;
   T omega = 1.3;
   bool force = false;
+  /// Material 5 is a body with a curved surface: record wall distances and the force on it,
+  /// and leave its own cells out, whose populations no fluid cell ever reads
+  bool body = false;
+  bool moving = false;
 };
 
 template <typename D>
@@ -101,12 +106,14 @@ void run(const std::string& dir, const Setup<D>& s) {
     lattice.setProcessingContext(ProcessingContext::Evaluation, false);
     Hash h;
     bl.forCoreSpatialLocations([&](LatticeR<DIM> l) {
+      if (s.body && block.get(l) == 5) return;
       auto cell = bl.get(l);
       for (int i = 0; i < D::q; ++i) h.add(cell[i]);
     });
     g.key("step").i(step).x(h.h).end();
     if (!full) return;
     bl.forCoreSpatialLocations([&](LatticeR<DIM> l) {
+      if (s.body && block.get(l) == 5) return;
       auto cell = bl.get(l);
       g.key("f");
       for (int i = 0; i < D::q; ++i) g.r(cell[i]);
@@ -114,6 +121,31 @@ void run(const std::string& dir, const Setup<D>& s) {
     });
   };
 
+  if (s.body) {
+    bl.forCoreSpatialLocations([&](LatticeR<DIM> l) {
+      if (block.get(l) == 5) return;
+      auto cell = bl.get(l);
+      g.key("q");
+      for (int i = 0; i < D::q; ++i) g.r(cell.template getFieldComponent<descriptors::BOUZIDI_DISTANCE>(i));
+      g.key("");
+      for (int i = 0; i < D::q; ++i) g.r(s.moving ? cell.template getFieldComponent<descriptors::BOUZIDI_VELOCITY>(i) : 0);
+      g.end();
+    });
+  }
+  auto force = [&](int step) {
+#if ORACLE_DIM == 2
+    SuperLatticePhysBoundaryForce2D<T, D> f(lattice, geometry, 5, converter);
+#else
+    SuperLatticePhysBoundaryForce3D<T, D> f(lattice, geometry, 5, converter);
+#endif
+    T sum[3] = {0, 0, 0};
+    bl.forCoreSpatialLocations([&](LatticeR<DIM> l) {
+      T out[3] = {0, 0, 0};
+      f.getBlockF(0)(out, l.data());
+      for (int d = 0; d < DIM; ++d) sum[d] += out[d];
+    });
+    g.key("body").i(step).r(sum[0]).r(sum[1]).r(sum[2]).end();
+  };
   dump(0, false);
   for (int step = 1; step <= s.steps; ++step) {
     // Out-of-domain overlap is vacuum. OpenLB leaves stale populations there.
@@ -127,6 +159,7 @@ void run(const std::string& dir, const Setup<D>& s) {
     dump(step, step == 1 || step == s.steps);
     auto& st = lattice.getStatistics();
     g.key("stat").i(step).r(st.getAverageRho()).r(st.getAverageEnergy()).r(st.getMaxU()).end();
+    if (s.body) force(step);
   }
 }
 
@@ -142,6 +175,18 @@ template <typename T_, typename D> using RlbM = RLBdynamics<T_, D>;
 template <typename T_, typename D> using SmaM = SmagorinskyBGKdynamics<T_, D>;
 template <typename T_, typename D> using ForM = ForcedBGKdynamics<T_, D>;
 template <typename T_, typename D> using SmfM = SmagorinskyForcedBGKdynamics<T_, D>;
+
+/// Rigid rotation about the axis of the body.
+struct Spin : AnalyticalF<DIM, T, T> {
+  Spin() : AnalyticalF<DIM, T, T>(DIM) {}
+  bool operator()(T u[], const T r[]) override {
+    const T cx = DIM == 2 ? 6.2 : 4.2;
+    u[0] = -0.01 * (r[1] - 3.3);
+    u[1] = 0.01 * (r[0] - cx);
+    if constexpr (DIM == 3) u[2] = 0.005;
+    return true;
+  }
+};
 
 int main(int argc, char** argv) {
   initialize(&argc, &argv, false, false);
@@ -174,6 +219,44 @@ int main(int argc, char** argv) {
   auto fluid = [](int, int, int) { return 1; };
 
   using D = NS;
+#ifdef ORACLE_CURVED
+  // A round body that touches one wall and leaves a gap of one cell elsewhere, so that the
+  // interpolation, both of its branches and all fall-backs to bounce-back occur.
+#if ORACLE_DIM == 2
+  static const Vector<T, 2> center(6.2, 3.3);
+  static const T radius = 2.4;
+  static IndicatorCircle2D<T> shape(center, radius);
+  auto solid = [](int x, int y, int) { return (x - 6.2) * (x - 6.2) + (y - 3.3) * (y - 3.3) <= 2.4 * 2.4; };
+  auto body = [solid](int x, int y, int z) { return solid(x, y, z) ? 5 : (y == 0 || y == 10) ? 2 : 1; };
+#else
+  static const Vector<T, 3> center(4.2, 3.3, 2.9);
+  static const T radius = 2.1;
+  static IndicatorSphere3D<T> shape(center, radius);
+  auto solid = [](int x, int y, int z) {
+    return (x - 4.2) * (x - 4.2) + (y - 3.3) * (y - 3.3) + (z - 2.9) * (z - 2.9) <= 2.1 * 2.1;
+  };
+  auto body = [solid](int x, int y, int z) { return solid(x, y, z) ? 5 : (y == 0 || y == 7 || z == 0 || z == 6) ? 2 : 1; };
+#endif
+  auto curved = [](auto dyn, bool moving) {
+    return [=](SuperLattice<T, D>& l, SuperGeometry<T, DIM>& g) {
+      dynamics::set<typename decltype(dyn)::type>(l, g.getMaterialIndicator(1));
+      boundary::set<boundary::BounceBack>(l, g.getMaterialIndicator(2));
+      if (moving) {
+        setBouzidiBoundary<T, D, BouzidiVelocityPostProcessor>(l, g, 5, shape);
+        // rotation about the z axis through the centre
+        Spin u;
+        setBouzidiVelocity<T, D>(l, g, 5, u);
+      } else {
+        setBouzidiBoundary<T, D>(l, g, 5, shape);
+      }
+    };
+  };
+  meta::id<BGKdynamics<T, D>> bgk;
+  meta::id<TRTdynamics<T, D>> trt;
+  run<D>(dir, {p + "bouzidi_bgk", n, x, body, curved(bgk, false), 20, 1.3, false, true});
+  run<D>(dir, {p + "bouzidi_trt", n, x, body, curved(trt, false), 20, 1.7, false, true});
+  run<D>(dir, {p + "bouzidi_velocity_bgk", n, x, body, curved(bgk, true), 20, 1.3, false, true, true});
+#else
   run<D>(dir, {p + "periodic_bgk", n, all, fluid, bulk<D, BgkM>()});
   run<D>(dir, {p + "periodic_const_rho_bgk", n, all, fluid, bulk<D, ConstM>()});
   run<D>(dir, {p + "periodic_trt", n, all, fluid, bulk<D, TrtM>()});
@@ -230,5 +313,6 @@ int main(int argc, char** argv) {
                      boundary::set<boundary::LocalVelocity<T, OTHER, B>>(l, g.getMaterialIndicator(2));
                    }, 10});
 #endif
+#endif  // ORACLE_CURVED
   return 0;
 }
