@@ -1,0 +1,44 @@
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  gate:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: cargo xtask gate --quick
+      - run: cargo test --release -p olb-case --test physics -- --ignored
+
+  # Rebuilds the reference from the pinned OpenLB commit and compares it with tests/golden.
+  oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch OpenLB at the pinned commit
+        run: |
+          mkdir -p vendors/openlb && cd vendors/openlb && git init -q
+          git fetch -q --depth 1 https://gitlab.com/openlb/release.git 11b5b76e8c756623efbb815f796849f0f734ab60
+          git checkout -q FETCH_HEAD
+      - run: rustup show
+      - run: python3 -I proofs/verify_propositions.py
+      - run: cargo xtask oracle verify
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2

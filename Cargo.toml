@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+publish = false
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/rismanmattotorang/openlb-rs"
+
+[workspace.dependencies]
+clap = { version = "4.6", features = ["derive"] }
+rayon = "1.12"
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+toml = "1.2"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+
+[profile.release]
+debug = 1
+
+# Used by `cargo xtask bench`: slower to build, single codegen unit.
+[profile.bench]
+inherits = "release"
+debug = false
+codegen-units = 1
+lto = "thin"
+
+[profile.test]
+opt-level = 2

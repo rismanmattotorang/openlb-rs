@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Checks before the first time step.
+
+use crate::model::{Case, Face, Method, Model, Obstacle, Opening, Precision, Profile, Reference};
+use crate::{CaseError, invalid};
+use olb_boundary::{Boundary, check_boundary};
+use olb_core::UnitConverter;
+use olb_core::units::{Density, Length, Pressure, Velocity, Viscosity};
+use olb_descriptor::{D2Q9, D3Q19, D3Q27, Descriptor};
+use olb_geometry::{CuboidDecomposition, Point, Shape, SuperGeometry};
+use std::fmt;
+
+/// Material numbers that the runner uses.
+pub(crate) const FLUID: u16 = 1;
+pub(crate) const WALL: u16 = 2;
+pub(crate) const FIRST_OPENING: u16 = 3;
+
+/// Largest admissible lattice velocity. The compressibility error grows with its square.
+const MAX_LATTICE_VELOCITY: f64 = 0.3;
+
+/// Largest admissible deviation of a prescribed lattice density from 1.
+const MAX_DENSITY_CHANGE: f64 = 0.2;
+
+/// Result of a successful check.
+#[derive(Clone, Debug)]
+pub struct Preflight {
+    /// Lattice, for example D3Q19.
+    pub lattice: &'static str,
+    /// Edge lengths of the simulated domain, between the walls.
+    pub domain: [Length; 3],
+    /// Mach number of the characteristic velocity.
+    pub mach: f64,
+    /// Cells of the grid.
+    pub cells: usize,
+    /// Cells that hold fluid.
+    pub fluid_cells: usize,
+    /// Time steps until the end of the run.
+    pub steps: u64,
+    /// Bytes for the populations of one lattice.
+    pub population_bytes: usize,
+    /// Reynolds number.
+    pub reynolds: f64,
+    /// Characteristic velocity in lattice units.
+    pub lattice_velocity: f64,
+    /// Relaxation time in lattice units.
+    pub relaxation_time: f64,
+    /// Points that deserve attention but do not prevent the run.
+    pub warnings: Vec<String>,
+}
+
+impl fmt::Display for Preflight {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [x, y, z] = self.domain.map(Length::si);
+        writeln!(f, "lattice            {}", self.lattice)?;
+        writeln!(f, "domain             {x:.6} x {y:.6} x {z:.6} m")?;
+        writeln!(
+            f,
+            "cells              {} ({} fluid)",
+            self.cells, self.fluid_cells
+        )?;
+        writeln!(f, "steps              {} at most", self.steps)?;
+        writeln!(
+            f,
+            "populations        {:.1} MiB",
+            self.population_bytes as f64 / 1048576.0
+        )?;
+        writeln!(f, "Reynolds number    {:.4}", self.reynolds)?;
+        writeln!(f, "lattice velocity   {:.5}", self.lattice_velocity)?;
+        writeln!(f, "Mach number        {:.5}", self.mach)?;
+        write!(f, "relaxation time    {:.5}", self.relaxation_time)?;
+        for w in &self.warnings {
+            write!(f, "\nwarning: {w}")?;
+        }
+        Ok(())
+    }
+}
+
+fn point(p: [f64; 3]) -> Point {
+    Point::new(p[0], p[1], p[2])
+}
+
+/// Everything the runner needs, in checked form.
+pub(crate) struct Setup {
+    pub converter: UnitConverter,
+    pub geometry: SuperGeometry,
+}
+
+impl Case {
+    /// Check the case without running it.
+    pub fn check(&self) -> Result<Preflight, CaseError> {
+        self.setup(1).map(|s| self.preflight(&s))
+    }
+
+    fn q(&self) -> usize {
+        self.lattice_name().1
+    }
+
+    fn lattice_name(&self) -> (&'static str, usize) {
+        use crate::model::Lattice as L;
+        match self.lattice {
+            L::D2Q9 => ("D2Q9", D2Q9::Q),
+            L::D3Q19 => ("D3Q19", D3Q19::Q),
+            L::D3Q27 => ("D3Q27", D3Q27::Q),
+        }
+    }
+
+    pub(crate) fn walls(&self) -> Boundary {
+        match self.domain.walls {
+            Method::BounceBack => Boundary::BounceBack,
+            Method::Interpolated => Boundary::InterpolatedVelocity,
+            Method::Local => Boundary::LocalVelocity,
+        }
+    }
+
+    fn is_periodic(&self, axis: usize) -> bool {
+        self.domain.periodic.iter().any(|&a| a as usize == axis)
+    }
+
+    /// Distance from the first and the last cell of an axis to the end of the domain, in
+    /// cells. A bounce-back wall acts half a cell inside its own cells; all other boundary
+    /// conditions act on the cells themselves.
+    fn overhang(&self, axis: usize) -> [f64; 2] {
+        if axis >= self.dim() || self.is_periodic(axis) {
+            return [0.0; 2];
+        }
+        [false, true].map(|upper| {
+            let open = |o: &Opening| o.face.axis() == axis && o.face.upper() == upper;
+            let wall = !self.opening.iter().any(open);
+            if wall && self.domain.walls == Method::BounceBack {
+                0.5
+            } else {
+                0.0
+            }
+        })
+    }
+
+    fn domain_size(&self, s: &Setup) -> [f64; 3] {
+        let (size, dx) = (s.geometry.grid().size(), s.converter.dx().si());
+        std::array::from_fn(|d| {
+            let intervals = if d >= self.dim() || self.is_periodic(d) {
+                size[d] as f64
+            } else {
+                (size[d] - 1) as f64
+            };
+            dx * (intervals - self.overhang(d).iter().sum::<f64>())
+        })
+    }
+
+    pub(crate) fn preflight(&self, s: &Setup) -> Preflight {
+        let c = &s.converter;
+        let bytes = if self.precision == Precision::F32 {
+            4
+        } else {
+            8
+        };
+        let mut warnings = Vec::new();
+        let (tau, u) = (c.relaxation_time(), c.char_lattice_velocity());
+        if tau < 0.51 && self.numerics.collision != Model::SmagorinskyBgk {
+            warnings.push(format!(
+                "the relaxation time {tau:.4} is close to the stability limit 0.5"
+            ));
+        }
+        if tau > 2.0 {
+            warnings.push(format!(
+                "the relaxation time {tau:.3} is large; walls become inaccurate"
+            ));
+        }
+        if u > 0.15 {
+            warnings.push(format!(
+                "the lattice velocity {u:.3} causes a compressibility error of order {:.0} %",
+                300.0 * u * u
+            ));
+        }
+        let domain = self.domain_size(s);
+        let asked = &self.domain.size;
+        if (asked.iter().zip(&domain)).any(|(a, d)| (a - d).abs() > 1e-6 * a) {
+            warnings.push(format!(
+                "the domain is not a whole number of cells: {asked:?} m was asked for, {:?} m is simulated",
+                &domain[..asked.len()]
+            ));
+        }
+        Preflight {
+            lattice: self.lattice_name().0,
+            domain: domain.map(Length::new),
+            mach: c.mach(),
+            cells: s.geometry.grid().cells(),
+            fluid_cells: s.geometry.count(FLUID),
+            steps: self.steps(c),
+            population_bytes: s.geometry.grid().cells() * self.q() * bytes,
+            reynolds: c.reynolds(),
+            lattice_velocity: u,
+            relaxation_time: tau,
+            warnings,
+        }
+    }
+
+    pub(crate) fn steps(&self, c: &UnitConverter) -> u64 {
+        c.lattice_time(olb_core::units::Time::new(self.run.max_time))
+            .max(1) as u64
+    }
+
+    fn converter(&self) -> Result<UnitConverter, CaseError> {
+        let (p, n) = (&self.physics, &self.numerics);
+        let (l, u) = (Length::new(p.length), Velocity::new(p.velocity));
+        let (nu, rho) = (Viscosity::new(p.viscosity), Density::new(p.density));
+        // cs² = 1/3 on all lattices of the case model
+        let cs2 = D2Q9::CS2;
+        Ok(match (n.lattice_velocity, n.relaxation_time) {
+            (Some(v), None) => UnitConverter::from_resolution_and_lattice_velocity(
+                cs2,
+                n.resolution,
+                v,
+                l,
+                u,
+                nu,
+                rho,
+            )?,
+            (None, Some(t)) => UnitConverter::from_resolution_and_relaxation_time(
+                cs2,
+                n.resolution,
+                t,
+                l,
+                u,
+                nu,
+                rho,
+            )?,
+            _ => return invalid("numerics: give either lattice_velocity or relaxation_time"),
+        })
+    }
+
+    fn validate(&self, c: &UnitConverter) -> Result<(), CaseError> {
+        let dim = self.dim();
+        let name_ok = !self.name.is_empty()
+            && self
+                .name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !name_ok {
+            return invalid("name: use letters, digits, '-' and '_' only");
+        }
+        if self.domain.size.len() != dim {
+            return invalid(format!(
+                "domain.size: a {dim}-dimensional lattice needs {dim} values"
+            ));
+        }
+        if self
+            .domain
+            .size
+            .iter()
+            .any(|v| !(v.is_finite() && *v > 0.0))
+        {
+            return invalid("domain.size: edge lengths must be positive");
+        }
+        let u = c.char_lattice_velocity();
+        if u > MAX_LATTICE_VELOCITY {
+            return invalid(format!(
+                "the lattice velocity {u:.3} exceeds {MAX_LATTICE_VELOCITY}: raise the resolution or lower the time step"
+            ));
+        }
+        let limit = self.run.max_memory_gib;
+        if !(limit.is_finite() && limit > 0.0) {
+            return invalid("run.max_memory_gib must be positive");
+        }
+        let gib = self.memory_estimate(c) / f64::from(1 << 30);
+        if gib > limit {
+            return invalid(format!(
+                "the case needs about {gib:.1} GiB, more than run.max_memory_gib = {limit}: lower the resolution or raise the limit"
+            ));
+        }
+        self.validate_obstacles()?;
+        let n = &self.numerics;
+        if !(n.smagorinsky.is_finite()
+            && n.smagorinsky >= 0.0
+            && n.magic.is_finite()
+            && n.magic > 0.0)
+        {
+            return invalid(
+                "numerics: smagorinsky must not be negative and magic must be positive",
+            );
+        }
+        let finite = |v: &[f64]| v.iter().all(|x| x.is_finite());
+        if !finite(&self.physics.acceleration) || (dim == 2 && self.physics.acceleration[2] != 0.0)
+        {
+            return invalid("physics.acceleration: not a vector of the domain");
+        }
+        if self.forced() && matches!(n.collision, Model::ConstRhoBgk | Model::Rlb) {
+            return invalid(
+                "this collision model has no forced variant; use bgk, trt or smagorinsky_bgk",
+            );
+        }
+        let r = &self.run;
+        if !(finite(&[r.max_time, r.interval]) && r.max_time > 0.0 && r.interval > 0.0) {
+            return invalid("run: max_time and interval must be positive");
+        }
+        if r.residual.is_some_and(|e| !(e.is_finite() && e > 0.0)) {
+            return invalid("run.residual must be positive");
+        }
+        for (k, o) in self.opening.iter().enumerate() {
+            let axis = o.face.axis();
+            if axis >= dim || self.domain.periodic.iter().any(|&a| a as usize == axis) {
+                return invalid(format!(
+                    "opening {k}: this face does not exist or is periodic"
+                ));
+            }
+            if self.opening[..k].iter().any(|p| p.face == o.face) {
+                return invalid(format!("opening {k}: the face already has an opening"));
+            }
+            if o.method == Method::BounceBack {
+                return invalid(format!("opening {k}: method must be interpolated or local"));
+            }
+            match (o.velocity, o.pressure) {
+                (Some(v), None) if finite(&v) && (dim == 3 || v[2] == 0.0) => {}
+                (None, Some(p)) if p.is_finite() && o.profile == Profile::Uniform => {}
+                _ => {
+                    return invalid(format!(
+                        "opening {k}: give either a velocity or a uniform pressure"
+                    ));
+                }
+            }
+            if let Some(v) = o.velocity {
+                let u =
+                    c.lattice_velocity(Velocity::new(v.iter().map(|x| x * x).sum::<f64>().sqrt()));
+                if u > MAX_LATTICE_VELOCITY {
+                    return invalid(format!(
+                        "opening {k}: its velocity is {u:.3} in lattice units, more than {MAX_LATTICE_VELOCITY}; physics.velocity should be the largest velocity"
+                    ));
+                }
+            }
+            if let Some(p) = o.pressure {
+                let rho = c.density_from_pressure(Pressure::new(p));
+                if (rho - 1.0).abs() > MAX_DENSITY_CHANGE {
+                    return invalid(format!(
+                        "opening {k}: its pressure changes the lattice density to {rho:.3}; at most {MAX_DENSITY_CHANGE} from 1 is admissible"
+                    ));
+                }
+            }
+            let through = o.velocity.is_none_or(|v| v[axis] != 0.0);
+            if through && n.collision == Model::ConstRhoBgk {
+                return invalid(format!(
+                    "opening {k}: const_rho_bgk holds the total mass constant and works only without inflow and outflow; use bgk or trt"
+                ));
+            }
+        }
+        if self.domain.periodic.iter().any(|&a| a as usize >= dim) {
+            return invalid("domain.periodic: this axis does not exist");
+        }
+        let periodic_x = self.domain.periodic.iter().any(|&a| a as usize == 0);
+        match self.reference {
+            Some(Reference::Poiseuille) => {
+                let a = self.physics.acceleration;
+                let driven = (periodic_x && a[0] != 0.0 && a[1] == 0.0) || self.inflow().is_some();
+                if dim != 2 || !driven || !self.obstacle.is_empty() {
+                    return invalid(
+                        "reference poiseuille: needs an empty D2Q9 channel along x, periodic with an acceleration or with a parabolic inflow at x-",
+                    );
+                }
+            }
+            Some(Reference::GhiaRe100) => {
+                let p = &self.physics;
+                let lid = match self.opening.as_slice() {
+                    [o] => {
+                        o.face == Face::YMax
+                            && o.profile == Profile::Uniform
+                            && o.velocity == Some([p.velocity, 0.0, 0.0])
+                    }
+                    _ => false,
+                };
+                let square = self.domain.size == [p.length; 2] && self.domain.periodic.is_empty();
+                let empty = self.obstacle.is_empty() && !self.forced();
+                if !(dim == 2 && lid && square && empty && (c.reynolds() - 100.0).abs() < 1e-6) {
+                    return invalid(
+                        "reference ghia_re100: needs an empty square D2Q9 cavity at Re = 100 whose y+ face moves with physics.velocity",
+                    );
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Upper bound of the memory for one lattice, bytes.
+    fn memory_estimate(&self, c: &UnitConverter) -> f64 {
+        let cells: f64 = (self.domain.size.iter())
+            .map(|l| l / c.dx().si() + 2.0)
+            .product();
+        let scalar = if self.precision == Precision::F32 {
+            4
+        } else {
+            8
+        };
+        // populations, then statistics, materials, dynamics and prescribed fields
+        cells * (self.q() * scalar + 40 + 7 * scalar) as f64
+    }
+
+    fn validate_obstacles(&self) -> Result<(), CaseError> {
+        for (k, o) in self.obstacle.iter().enumerate() {
+            let finite = |v: &[f64; 3]| v.iter().all(|x| x.is_finite());
+            let positive = |r: f64| r.is_finite() && r > 0.0;
+            let ok = match o {
+                Obstacle::Cuboid { origin, size } => {
+                    let edges = &size[..self.dim()];
+                    finite(origin) && finite(size) && edges.iter().all(|&e| positive(e))
+                }
+                Obstacle::Sphere { center, radius } => finite(center) && positive(*radius),
+                Obstacle::Cylinder { from, to, radius } => {
+                    finite(from) && finite(to) && from != to && positive(*radius)
+                }
+            };
+            if !ok {
+                return invalid(format!(
+                    "obstacle {k}: positions must be finite, sizes and radii positive, and a cylinder needs two different ends"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Peak velocity of a parabolic inflow at the lower x face.
+    pub(crate) fn inflow(&self) -> Option<Velocity> {
+        self.opening
+            .iter()
+            .find(|o| o.face == crate::model::Face::XMin && o.profile == Profile::Parabolic)
+            .and_then(|o| o.velocity)
+            .map(|v| Velocity::new(v[0]))
+    }
+
+    /// Build units, grid and materials.
+    pub(crate) fn setup(&self, blocks: usize) -> Result<Setup, CaseError> {
+        let converter = self.converter()?;
+        self.validate(&converter)?;
+        let dim = self.dim();
+        let size: [f64; 3] =
+            std::array::from_fn(|d| self.domain.size.get(d).copied().unwrap_or(0.0));
+        let is_periodic: [bool; 3] = std::array::from_fn(|d| self.is_periodic(d));
+        let dx = converter.dx().si();
+        // a periodic axis must not hold its end point twice
+        let extent = std::array::from_fn(|d| {
+            if is_periodic[d] {
+                size[d] - dx
+            } else {
+                size[d] + dx * self.overhang(d).iter().sum::<f64>()
+            }
+        });
+        let origin: [f64; 3] = std::array::from_fn(|d| -dx * self.overhang(d)[0]);
+        let grid =
+            CuboidDecomposition::covering(dim, point(origin), point(extent), converter.dx())?
+                .with_periodicity(is_periodic)
+                .split_evenly(blocks.max(1))?;
+        let mut g = SuperGeometry::new(grid);
+        g.rename(0, WALL);
+        g.rename_interior(WALL, FLUID, 1);
+        for (k, o) in self.obstacle.iter().enumerate() {
+            let shape = match *o {
+                Obstacle::Cuboid { origin, size } => Shape::Cuboid {
+                    origin: point(origin),
+                    extent: point(size),
+                },
+                Obstacle::Sphere { center, radius } => Shape::Sphere {
+                    center: point(center),
+                    radius: Length::new(radius),
+                },
+                Obstacle::Cylinder { from, to, radius } => Shape::Cylinder {
+                    from: point(from),
+                    to: point(to),
+                    radius: Length::new(radius),
+                },
+            };
+            let before = g.count(FLUID);
+            g.rename_in(FLUID, WALL, &shape);
+            if g.count(FLUID) == before {
+                return invalid(format!(
+                    "obstacle {k}: it covers no fluid cell; check its position and the resolution"
+                ));
+            }
+        }
+        for (k, o) in self.opening.iter().enumerate() {
+            let axis = o.face.axis();
+            let last = g.grid().size()[axis] as i32 - 1;
+            let at = if o.face.upper() { last } else { 0 };
+            let half = 0.5 * dx;
+            let corner = std::array::from_fn(|d| {
+                let cell = if d == axis { at } else { 0 };
+                origin[d] + f64::from(cell) * dx - half
+            });
+            let slab = std::array::from_fn(|d| {
+                let cells = if d == axis { 1 } else { g.grid().size()[d] };
+                cells as f64 * dx
+            });
+            let material = FIRST_OPENING + k as u16;
+            g.rename_opening(
+                WALL,
+                material,
+                FLUID,
+                &Shape::Cuboid {
+                    origin: point(corner),
+                    extent: point(slab),
+                },
+            );
+            if g.count(material) == 0 {
+                return invalid(format!(
+                    "opening {k}: the face has no cell with two fluid cells behind it"
+                ));
+            }
+        }
+        g.clean();
+        if g.count(FLUID) == 0 {
+            return invalid("the domain contains no fluid");
+        }
+        if let Some(cell) = g.errors().first() {
+            return invalid(format!(
+                "the fluid cell {cell:?} touches the outside of the domain"
+            ));
+        }
+        self.check_boundaries(&g)?;
+        Ok(Setup {
+            converter,
+            geometry: g,
+        })
+    }
+
+    fn check_boundaries(&self, g: &SuperGeometry) -> Result<(), CaseError> {
+        if let Err(e) = check_boundary(g, WALL, self.walls()) {
+            return invalid(format!(
+                "{e}; use walls = \"bounce_back\" for this geometry"
+            ));
+        }
+        for (k, o) in self.opening.iter().enumerate() {
+            check_boundary(g, FIRST_OPENING + k as u16, o.boundary())?;
+        }
+        Ok(())
+    }
+}
+
+impl Opening {
+    pub(crate) fn boundary(&self) -> Boundary {
+        match (self.velocity.is_some(), self.method == Method::Local) {
+            (true, true) => Boundary::LocalVelocity,
+            (true, false) => Boundary::InterpolatedVelocity,
+            (false, true) => Boundary::LocalPressure,
+            (false, false) => Boundary::InterpolatedPressure,
+        }
+    }
+}

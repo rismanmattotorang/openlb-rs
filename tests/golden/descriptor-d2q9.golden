@@ -1,0 +1,16 @@
+olb-golden 1
+unit descriptor/d2q9
+upstream 11b5b76e8c756623efbb815f796849f0f734ab60
+compiler gcc-15.1
+dq 2 9
+invcs2 4008000000000000
+pop 0 0 0 0 0 3fdc71c71c71c71c
+pop 1 -1 1 0 5 3f9c71c71c71c71c
+pop 2 -1 0 0 6 3fbc71c71c71c71c
+pop 3 -1 -1 0 7 3f9c71c71c71c71c
+pop 4 0 -1 0 8 3fbc71c71c71c71c
+pop 5 1 -1 0 1 3f9c71c71c71c71c
+pop 6 1 0 0 2 3fbc71c71c71c71c
+pop 7 1 1 0 3 3f9c71c71c71c71c
+pop 8 0 1 0 4 3fbc71c71c71c71c
+eof

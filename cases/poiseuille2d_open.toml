@@ -1,0 +1,34 @@
+# The same channel with a parabolic inflow and a pressure outlet.
+# Upstream example: examples/laminar/poiseuille2d (non-forced, interpolated boundaries)
+name = "poiseuille2d_open"
+description = "Channel flow with inflow and outflow at Re = 10"
+lattice = "D2Q9"
+reference = "poiseuille"
+
+[physics]
+length = 1.0
+velocity = 1.0
+viscosity = 0.1
+
+[numerics]
+resolution = 50
+relaxation_time = 0.8
+collision = "bgk"
+
+[domain]
+size = [2.0, 1.0]
+walls = "interpolated"
+
+[[opening]]
+face = "x-"
+velocity = [1.0, 0.0, 0.0]
+profile = "parabolic"
+
+[[opening]]
+face = "x+"
+pressure = 0.0
+
+[run]
+max_time = 30.0
+interval = 0.25
+residual = 1e-7

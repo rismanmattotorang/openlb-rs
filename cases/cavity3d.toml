@@ -1,0 +1,28 @@
+# Lid-driven cubic cavity.
+# Upstream example: examples/laminar/cavity3d (which runs Re = 1000)
+name = "cavity3d"
+description = "Lid-driven cubic cavity at Re = 100"
+lattice = "D3Q19"
+
+[physics]
+length = 1.0
+velocity = 1.0
+viscosity = 0.01
+
+[numerics]
+resolution = 30
+lattice_velocity = 0.1
+collision = "const_rho_bgk"
+
+[domain]
+size = [1.0, 1.0, 1.0]
+walls = "interpolated"
+
+[[opening]]
+face = "y+"
+velocity = [1.0, 0.0, 0.0]
+
+[run]
+max_time = 40.0
+interval = 0.5
+residual = 1e-5

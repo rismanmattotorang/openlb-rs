@@ -1,0 +1,39 @@
+# Flow through a duct around a sphere, with a subgrid-scale model and single precision.
+# No upstream counterpart: it exercises obstacles, openings, LES and f32 together.
+name = "sphere3d"
+description = "Duct flow around a sphere at Re = 100"
+lattice = "D3Q19"
+precision = "f32"
+
+[physics]
+length = 0.1          # sphere diameter, m
+velocity = 1.0        # peak inflow velocity, m/s
+viscosity = 1e-3
+
+[numerics]
+resolution = 10
+lattice_velocity = 0.05
+collision = "smagorinsky_bgk"
+smagorinsky = 0.1
+
+[domain]
+size = [0.8, 0.4, 0.4]
+walls = "bounce_back"
+
+[[obstacle]]
+shape = "sphere"
+center = [0.25, 0.2, 0.2]
+radius = 0.05
+
+[[opening]]
+face = "x-"
+velocity = [1.0, 0.0, 0.0]
+profile = "parabolic"
+
+[[opening]]
+face = "x+"
+pressure = 0.0
+
+[run]
+max_time = 2.0
+interval = 0.1

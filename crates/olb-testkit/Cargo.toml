@@ -1,0 +1,12 @@
+[package]
+name = "olb-testkit"
+description = "Golden-data reader and generators for tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "olb-lattice"
+description = "Block and super lattices, halo exchange, time step, statistics"
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+olb-core = { path = "../olb-core" }
+olb-descriptor = { path = "../olb-descriptor" }
+olb-field = { path = "../olb-field" }
+olb-cell = { path = "../olb-cell" }
+olb-dynamics = { path = "../olb-dynamics" }
+rayon.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,30 @@
+# Plane channel flow, periodic along x and driven by a constant acceleration.
+# Upstream example: examples/laminar/poiseuille2d (forced variant)
+#
+# TRT with magic = 3/16 places the bounce-back wall exactly half a cell from the fluid, so
+# the computed profile equals the parabola up to the convergence tolerance.
+name = "poiseuille2d"
+description = "Force-driven channel flow at Re = 10"
+lattice = "D2Q9"
+reference = "poiseuille"
+
+[physics]
+length = 1.0          # channel height, m
+velocity = 1.0        # peak velocity, m/s
+viscosity = 0.1       # m²/s
+acceleration = [0.8, 0.0, 0.0]   # 8 ν u / H², m/s²
+
+[numerics]
+resolution = 50
+relaxation_time = 0.8
+collision = "trt"
+
+[domain]
+size = [0.2, 1.0]
+periodic = ["x"]
+walls = "bounce_back"
+
+[run]
+max_time = 30.0
+interval = 0.25
+residual = 1e-9

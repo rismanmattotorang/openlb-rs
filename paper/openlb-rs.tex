@@ -1,0 +1,1008 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs,tabularx,array,multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds,decorations.pathreplacing,shapes.geometric}
+
+% ---------------------------------------------------------------- colours and styles
+\definecolor{olbnavy}{HTML}{16324F}
+\definecolor{olbteal}{HTML}{0F7173}
+\definecolor{olbsand}{HTML}{F2E8CF}
+\definecolor{olbrust}{HTML}{B5532A}
+\definecolor{olbgrey}{HTML}{5C6B73}
+\definecolor{olbmist}{HTML}{E8F1F2}
+\definecolor{olbgreen}{HTML}{3E7C59}
+
+\tikzset{
+  >={Stealth[length=1.6mm,width=1.2mm]},
+  box/.style={draw=olbnavy,line width=0.4pt,rounded corners=1.2pt,fill=white,
+              font=\scriptsize,align=center,inner sep=2.2pt,minimum height=5.2mm},
+  rustbox/.style={box,fill=olbmist},
+  cbox/.style={box,fill=olbsand},
+  aibox/.style={box,fill=olbteal!14},
+  hot/.style={box,fill=olbrust!16},
+  layer/.style={draw=olbgrey,line width=0.3pt,rounded corners=1.5pt,fill=olbgrey!5,inner sep=2.5pt},
+  lab/.style={font=\scriptsize\bfseries,text=olbnavy},
+  note/.style={font=\scriptsize\itshape,text=olbgrey},
+  flow/.style={->,draw=olbnavy,line width=0.45pt},
+  dflow/.style={->,draw=olbgrey,line width=0.4pt,densely dashed},
+}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem*{corollary}{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newenvironment{decision}[1]{\par\smallskip\noindent\textbf{Decision D#1.}\ }{\par\smallskip}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\lstdefinelanguage{rustlite}{
+  keywords={pub,trait,fn,type,const,impl,where,struct,let,mut,self,Self,use,for,in},
+  sensitive=true,morecomment=[l]{//}}
+\lstset{language=rustlite,basicstyle=\ttfamily\scriptsize,keywordstyle=\color{olbnavy}\bfseries,
+  commentstyle=\color{olbgrey}\itshape,columns=fullflexible,breaklines=true,
+  frame=single,rulecolor=\color{olbgrey!50},xleftmargin=2pt,xrightmargin=2pt,aboveskip=4pt,belowskip=2pt}
+
+\newcommand{\olb}{OpenLB}
+\newcommand{\olbrs}{\textsf{openlb-rs}}
+\newcommand{\crate}[1]{\texttt{#1}}
+\newcommand{\cs}{c_s}
+\newcommand{\Z}{\mathbb{Z}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\fl}{\operatorname{fl}}
+\setlist{leftmargin=*,itemsep=1pt,topsep=2pt}
+\renewcommand{\tabularxcolumn}[1]{p{#1}}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\makeatletter\setlength{\@fptop}{0pt}\setlength{\@dblfptop}{0pt}\makeatother
+\begin{document}
+
+\title{openlb-rs: A Proof-Guided Rust Port of the OpenLB Lattice Boltzmann Framework for Accelerated, Agent-Operated Digital Twins}
+
+\author{\IEEEauthorblockN{Gaussian R\&D Team}
+\IEEEauthorblockA{Gaussian.id, Indonesia\\
+\texttt{https://gaussian.id}}
+\thanks{Gaussian.id is the \#1 digital twin company in Indonesia. This report accompanies the files \texttt{SPECS.md} and \texttt{CLAUDE.md} of the \olbrs{} repository and is released with them.}}
+
+\maketitle
+
+\begin{abstract}
+\olb{} is a C++20 lattice Boltzmann framework whose hardware abstraction lets one model source run on scalar and vector CPUs and on GPUs from three vendors. We specify \olbrs{}, a port that keeps the C and C++ components that are already optimal and moves the remainder to Rust. The specification was derived in three steps. First, the upstream source (version 1.9, 1{,}820 files, about 351{,}000 lines) was measured rather than paraphrased. Second, each architectural decision was written as a problem statement and answered by a proposition: sixteen propositions cover lattice consistency, admissibility, storage precision, implicit propagation, race freedom, domain decomposition, the bandwidth bound, kernel optimisation, load balancing, reproducible reductions, differentiation, unit safety and the admission of neural predictions. Twelve of them have machine checks, in exact rational arithmetic or as bitwise floating-point comparisons, which read the lattice tables from the upstream source. Third, the Rust ecosystem was surveyed on live package indices to select components for accelerators, a control plane, a Tauri and React administration panel, a terminal interface and scientific visualisation. The resulting design has seven layers, one traced kernel source for four code generators, with two further platforms reached through the C++ boundary, a local language-model runtime (Smiley Core) for agent operation, a guarded interface for fluid-dynamics foundation models, and two domain packs for healthcare and cosmetics. The appendices give the technical specification and a gated development roadmap. No performance result is claimed: every target is stated as a measurement to be made against \olb{} on the same hardware.
+\end{abstract}
+
+\begin{IEEEkeywords}
+lattice Boltzmann method, Rust, GPU computing, code generation, digital twin, foundation models, hemodynamics, cosmetics
+\end{IEEEkeywords}
+
+% =====================================================================================
+\section{Introduction}
+
+The lattice Boltzmann method (LBM) solves a discretised kinetic equation on a regular grid~\cite{krueger2017lbm,lallemand2021lbm}. Its update touches only nearest neighbours, which makes it one of the most effective methods for massively parallel flow simulation and a natural basis for digital twins, in which a virtual representation is kept synchronised with its physical counterpart~\cite{nasem2024digitaltwins,grieves2017digital,tao2019digital}. \olb{}~\cite{krause2021openlb,openlb19} is a mature open implementation. Its defining idea is that models are written against the \emph{concept of a cell} and not against a memory layout, so that one collision source is instantiated for scalar CPUs, AVX2 and AVX-512, CUDA, HIP and SYCL.
+
+Three observations motivate a port.
+\begin{itemize}
+\item \textbf{The abstraction has a cost in C++.} Template instantiation errors are hard to read, the common-subexpression optimiser is an external Python tool whose output (444 generated headers) is checked into the tree, and data races between operators are excluded by convention.
+\item \textbf{The surrounding system has changed.} Simulations are now also operated by software agents, compared with neural surrogates and embedded in interactive applications. These need a typed control plane, a schema and provenance, none of which a library of header files provides.
+\item \textbf{Our application domains are regulated or confidential.} Patient geometries and cosmetic formulations must not leave the machine, which favours a memory-safe core and local inference.
+\end{itemize}
+
+A rewrite is nevertheless a known way to lose correctness. The LBM inner loop is bound by memory bandwidth, so a new language cannot make it fundamentally faster; what a port can gain is safety, portability and operability, provided that numerical behaviour is preserved. This report therefore adopts a strict method: \emph{no decision without a proposition, no proposition without a check, no requirement without a measurement}.
+
+\paragraph*{Contributions}
+\begin{enumerate}
+\item A measured inventory of \olb{} 1.9 and a classification of every module as rewrite, regenerate, wrap or keep (Section~\ref{sec:background}).
+\item Sixteen propositions that justify the architecture, with proofs and machine checks (Section~\ref{sec:math}).
+\item A seven-layer architecture with one traced kernel source for CPU, SIMD, WebGPU-class GPUs and CUDA, and an explicit C/C++ boundary (Sections~\ref{sec:arch} and~\ref{sec:accel}).
+\item An intelligence layer that uses Smiley Core for local language models and admits foundation-model predictions only through a provably admissible projection (Section~\ref{sec:ai}).
+\item A control plane with desktop, web and terminal frontends and a justified choice of visualisation libraries (Section~\ref{sec:ui}).
+\item Domain packs for healthcare and cosmetics that map each capability to verified upstream functionality (Section~\ref{sec:domains}).
+\item A differential validation strategy, the technical specification and a gated roadmap (Section~\ref{sec:validation} and the appendices).
+\end{enumerate}
+
+% =====================================================================================
+\section{Background and Related Work}\label{sec:background}
+
+\subsection{Lattice Boltzmann Method}
+Let $f_i(x,t)$ be the population moving with discrete velocity $c_i$, $i=0,\dots,q-1$, on a lattice in $d$ dimensions. With the single-relaxation-time collision of Bhatnagar, Gross and Krook~\cite{bhatnagar1954model,qian1992lattice} one time step is
+\begin{align}
+f_i^{\ast}(x,t) &= f_i(x,t) + \omega\bigl(f_i^{\mathrm{eq}}(\rho,u) - f_i(x,t)\bigr), \label{eq:collide}\\
+f_i(x+c_i,t+1) &= f_i^{\ast}(x,t), \label{eq:stream}
+\end{align}
+with $\rho=\sum_i f_i$, $\rho u=\sum_i c_i f_i$ and the second-order equilibrium
+\begin{equation}
+f_i^{\mathrm{eq}} = t_i\,\rho\Bigl(1+\frac{c_i\!\cdot\! u}{\cs^2}+\frac{(c_i\!\cdot\! u)^2}{2\cs^4}-\frac{u\!\cdot\! u}{2\cs^2}\Bigr). \label{eq:feq}
+\end{equation}
+A Chapman--Enskog or asymptotic analysis recovers the weakly compressible Navier--Stokes equations with kinematic viscosity $\nu=\cs^2(1/\omega-\tfrac12)$ and an error of order $\mathrm{Ma}^2$~\cite{krueger2017lbm,junk2005asymptotic}. Refinements used in production replace~\eqref{eq:collide} by two-relaxation-time~\cite{ginzburg2008trt}, multiple-relaxation-time~\cite{dhumieres2002mrt}, regularised~\cite{latt2006regularized,malaspinas2015recursive} or hybrid recursive regularised~\cite{jacob2018hrr} operators, add body forces~\cite{guo2002forcing}, and impose boundaries by on-lattice~\cite{zou1997pressure} or interpolated~\cite{bouzidi2001momentum} rules. Multiphase flow is commonly modelled with pseudopotential~\cite{shan1993lattice,chen2014pseudopotential} or free-energy formulations. Linear stability requires $\omega<2$~\cite{sterling1996stability}.
+
+\subsection{OpenLB as Measured}
+We cloned the public release repository and measured its head, which identifies itself as version \texttt{1.9r0}. It is newer than the archived release~1.9~\cite{openlb19} and already contains the SYCL platform that the project announced in March~2026; the user guide~\cite{openlbUserGuide16} describes the concepts. Table~\ref{tab:inventory} lists the modules. Nine facts taken from the source determine the port; each is cited by file in the specification.
+\begin{enumerate}
+\item Populations are stored as deviations $f_i-t_i$; the equilibrium routine subtracts $t_i$ explicitly.
+\item Each population is a separate cyclic column (structure of arrays). Propagation is a rotation of the column by the neighbour distance, a technique published as the periodic shift~\cite{kummerlaender2023implicit}.
+\item The SIMD and CUDA columns map one physical buffer twice into adjacent virtual addresses (\texttt{memfd}/\texttt{mmap} and \texttt{cuMemMap}).
+\item The platform is an enumeration with five members: scalar CPU, SIMD CPU, CUDA, HIP and SYCL, chosen per block.
+\item A model is a type, \texttt{dynamics::Tuple} of momenta, equilibrium, collision and a combination rule.
+\item Non-local operators have a scope (per cell or per block) and a stage.
+\item Weights and $\cs^2$ are exact fractions.
+\item Sparse geometries use power-of-two tiles of 64 cells by default.
+\item The GPU benchmark case uses single precision.
+\end{enumerate}
+The repository contains 138 example cases in 22 categories and unit, integration and benchmark tests. Published performance provides context only: the announcement of release~1.5 reports 42.2 billion cell updates per second for a single-precision $1000^3$ cavity on two nodes with four NVIDIA A100 GPUs each~\cite{openlb15}, and later work covers process engineering at scale~\cite{kummerlaender2024advances}, load balancing on heterogeneous nodes~\cite{kummerlaender2025loadbalancing} and a hardware abstraction for exascale systems~\cite{kummerlaender2026hardware}. We quote no figure from the last paper because we could not obtain its final text.
+
+\begin{table}[t]
+\caption{Measured inventory of OpenLB 1.9 (\texttt{src/}, commit \texttt{11b5b76e})}\label{tab:inventory}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}l r r L@{}}
+\toprule
+Module & Files & Lines & Port class\\
+\midrule
+\texttt{core} & 187 & 50{,}242 & rewrite\\
+\texttt{dynamics} & 92 & 36{,}618 & rewrite\\
+\texttt{descriptor} & 12 & 3{,}125 & rewrite\\
+\texttt{boundary} & 129 & 23{,}926 & rewrite\\
+\texttt{geometry} & 19 & 7{,}322 & rewrite\\
+\texttt{communication} & 32 & 7{,}777 & rewrite over MPI\\
+\texttt{io} & 75 & 22{,}409 & rewrite, fuzzed\\
+\texttt{functors} & 463 & 60{,}492 & rewrite on demand\\
+\texttt{cse} (generated) & 449 & 69{,}639 & regenerate\\
+\texttt{particles} & 71 & 20{,}202 & rewrite, tier 2\\
+\texttt{optimization} & 39 & 8{,}134 & rewrite, tier 2\\
+\texttt{refinement}, \texttt{fsi} & 63 & 14{,}578 & rewrite, tier 2\\
+other (6 modules) & 189 & 26{,}861 & mixed\\
+\midrule
+Total & 1{,}820 & 351{,}325 & \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Related Frameworks}
+waLBerla~\cite{bauer2021walberla} with its code generator lbmpy~\cite{bauer2021lbmpy,holzer2023scalable} and Palabos~\cite{latt2021palabos}, recently ported to GPUs with C++ standard parallelism~\cite{latt2026multigpu}, are the closest C++ peers; TNL-LBM is a newer template-based implementation~\cite{klinkovsky2026tnllbm}. FluidX3D demonstrated in-place streaming with very low memory per cell on GPUs~\cite{lehmann2022esopull} and analysed number formats for LBM~\cite{lehmann2022accuracy}; in-place propagation schemes are compared in~\cite{wittmann2013propagation,bailey2009accelerating,geier2017esotwist}. Differentiable solvers in machine-learning frameworks include Lettuce~\cite{bedrunka2021lettuce} and XLB~\cite{ataei2024xlb}. A safe GPU language with ownership types is explored in~\cite{koepcke2024descend}. Our survey of public code hosts found no Rust port, binding or extension of \olb{}; existing Rust LBM codes are small demonstrations or, in one recent case, an engineering application whose numerical quality we have not assessed.
+
+\subsection{Rust for Numerical Software}
+Rust's ownership discipline gives memory and data-race safety for code outside \texttt{unsafe} blocks, a property with a machine-checked foundation~\cite{jung2018rustbelt,jung2021safe} and a defined aliasing model for \texttt{unsafe} code~\cite{jung2020stacked,villani2025tree}. Measured comparisons with C and Fortran on numerical kernels report performance within a few percent in either direction~\cite{costanzo2021rust,martins2025npbrust,lombardo2026rustsparse}, and a rewrite of a computational physics code is documented in~\cite{veytsman2024rewrite}. For this project the relevant consequences are that disjoint mutable access to blocks of a lattice is checked by the compiler, and that the unsafe perimeter can be confined to a few crates. The limits are equally relevant: as of Rust~1.100 the features for constant expressions in generic parameters, portable SIMD, compiler-level differentiation~\cite{moses2020enzyme,moses2021enzymegpu} and GPU offload are unstable, and no production Rust path exists to HIP, SYCL or tensor processing units.
+
+\subsection{Foundation Models and Agents}
+Neural operators~\cite{li2021fno,lu2021deeponet,kovachki2023neuraloperator} and, more recently, pretrained foundation models for partial differential equations aim to predict fields at a fraction of the cost of a solver. Examples are multiple-physics pretraining~\cite{mccabe2023mpp}, DPOT~\cite{hao2024dpot}, Poseidon~\cite{herde2024poseidon}, Universal Physics Transformers~\cite{alkin2024upt}, Walrus~\cite{mccabe2025walrus} and GPhyT~\cite{wiesner2025gphyt}, trained on collections such as PDEBench~\cite{takamoto2022pdebench} and The Well~\cite{ohana2024well}; surveys are given in~\cite{vinuesa2022enhancing,lino2023current,brunton2024promising,wang2024mlcfdsurvey}. A recent benchmark finds that accuracy over long rollouts, and not single-step error, is the limiting property of these models~\cite{park2026rollout}, which makes a fast and verifiable solver valuable as a data source and as a referee. Within LBM, learned collision operators have been studied in~\cite{corbetta2023learning,horstmann2024neural,bedrunka2025invariant,ortali2025lenn}. In parallel, language-model agents now configure and run simulation software through tool interfaces~\cite{chen2024metaopenfoam,pandey2025openfoamgpt,yue2026foamagent,fan2025chatcfd}, for which the Model Context Protocol~\cite{mcp2026spec} provides a common transport.
+
+% =====================================================================================
+\section{Method}\label{sec:method}
+
+Fig.~\ref{fig:method} shows the procedure applied to every architectural decision. A decision is admitted to the specification only with a proposition that justifies it and a test that enforces it. The propositions concern the algorithm and data layout, so they hold for any correct implementation; whether an implementation is correct is settled by differential testing against the unmodified C++ code (Section~\ref{sec:validation}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=3.2mm and 3.0mm]
+\node[cbox,minimum width=15mm] (src) {Upstream\\source};
+\node[rustbox,right=of src,minimum width=15mm] (prob) {Problem\\statement};
+\node[rustbox,right=of prob,minimum width=15mm] (prop) {Proposition\\and proof};
+\node[hot,right=of prop,minimum width=15mm] (chk) {Machine\\check};
+\node[aibox,below=5mm of chk,minimum width=15mm] (dec) {Design\\decision};
+\node[aibox,left=of dec,minimum width=15mm] (test) {Enforcing\\test};
+\node[cbox,left=of test,minimum width=15mm] (gate) {Roadmap\\gate};
+\node[cbox,left=of gate,minimum width=15mm] (meas) {Measurement\\vs.\ oracle};
+\draw[flow] (src)--(prob); \draw[flow] (prob)--(prop); \draw[flow] (prop)--(chk);
+\draw[flow] (chk)--(dec); \draw[flow] (dec)--(test); \draw[flow] (test)--(gate);
+\draw[flow] (meas)--(gate); \draw[dflow] (src)--(meas);
+\end{tikzpicture}
+\caption{Derivation of the specification. Facts come from the measured source, decisions from proved propositions, acceptance from measurements against the unmodified C++ oracle.}\label{fig:method}
+\end{figure}
+
+\begin{table}[t]
+\caption{Design goals and how each is tested}\label{tab:goals}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}l L@{}}
+\toprule
+Goal & Testable requirement\\
+\midrule
+Performance & $\ge 0.95\times$ the \olb{} cell-update rate on the same device and precision; $\ge 80\,\%$ of the bandwidth bound of Prop.~\ref{prop:roofline}\\
+Accelerators & one model source on scalar CPU, SIMD, wgpu, CUDA; HIP and SYCL through the C++ boundary\\
+Agentic AI & every capability callable through one schema; local language models; guarded field models\\
+Administration & one control plane; Tauri and React desktop and web panel; Ratatui terminal panel\\
+Visualisation & slices, isosurfaces, streamlines, volumes and surface fields, interactive at $256^3$\\
+Domains & validated healthcare and cosmetics reference cases\\
+Safety & no \texttt{unsafe} outside four crates; bitwise reproducibility on scalar CPU\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =====================================================================================
+\section{Mathematical Foundations}\label{sec:math}
+
+Notation. A block has core extents $n_1,\dots,n_d$ and padding width $p\ge1$; its padded index set is $\Lambda=\prod_a\{-p,\dots,n_a+p-1\}$ with $N=|\Lambda|$ cells. The \emph{projection} is $P_a=\prod_{b>a}(n_b+2p)$ and the linear index is $\ell(x)=\sum_a (x_a+p)P_a$. Velocities are $c_i\in\{-1,0,1\}^d$ with weights $t_i$. Proofs are complete for the statements about data layout and scheduling; classical results are cited. ``Check P$k$'' names the corresponding test in \texttt{proofs/verify\_propositions.py}.
+
+\subsection{Lattice Consistency}
+
+\begin{proposition}[Moment matching]\label{prop:iso}
+Let $\xi\sim\mathcal N(0,\cs^2 I_d)$ with $\cs^2=1/3$. For D2Q9, D3Q15, D3Q19 and D3Q27 as defined in the \olb{} source,
+$\sum_i t_i\,c_{i\alpha_1}\cdots c_{i\alpha_n}=\mathbb E[\xi_{\alpha_1}\cdots\xi_{\alpha_n}]$ for all index tuples of order $n\le5$. For D2Q5, D3Q7 and D3Q13 the identity holds for $n\le3$ and fails at $n=4$.
+\end{proposition}
+\begin{proof}
+Both sides are rational numbers. The right-hand side follows from Isserlis' formula; the left-hand side is a finite sum. Check~P1 evaluates all tuples for every lattice in exact arithmetic.
+\end{proof}
+\begin{decision}{1}
+Lattice constants are compile-time rationals with constant assertions of Prop.~\ref{prop:iso}. Navier--Stokes models are admitted only on the four lattices of order five, for which the analysis of~\cite{krueger2017lbm,junk2005asymptotic} applies; advection--diffusion models use the order-three lattices.
+\end{decision}
+
+\begin{proposition}[Collision invariants]\label{prop:cons}
+For every lattice of Prop.~\ref{prop:iso} and every $\omega$, the map~\eqref{eq:collide} with~\eqref{eq:feq} satisfies $\sum_i f^\ast_i=\sum_i f_i$ and $\sum_i c_if^\ast_i=\sum_i c_if_i$.
+\end{proposition}
+\begin{proof}
+By moments of order at most three, $\sum_i f^{\mathrm{eq}}_i=\rho\,(1+\tfrac{u\cdot u}{2\cs^2}-\tfrac{u\cdot u}{2\cs^2})=\rho$ and $\sum_i c_if^{\mathrm{eq}}_i=\rho u$. Hence $\sum_i(f_i^{\mathrm{eq}}-f_i)=0$ and likewise for the first moment; multiplication by $\omega$ preserves both. Check~P3 confirms this for random rational states.
+\end{proof}
+\begin{decision}{2}
+Every collision operator is instantiated with rational numbers in its unit tests and must conserve its invariants exactly.
+\end{decision}
+
+\begin{proposition}[Admissible velocities]\label{prop:pos}
+If $\rho>0$ and $|u|\le\cs$ then $f_i^{\mathrm{eq}}\ge0$ for all $i$. The bound is attained on D2Q9.
+\end{proposition}
+\begin{proof}
+Write $s=c_i\cdot u$. Since $u\cdot u\le\cs^2=1/3$, the bracket in~\eqref{eq:feq} is at least $1+3s+\tfrac92s^2-\tfrac12=\tfrac92\,(s+\tfrac13)^2\ge0$. For D2Q9 with $c_i=(1,0)$ and $u=(-\tfrac13,\tfrac{\sqrt2}{3})$ one has $|u|=\cs$ and $f_i^{\mathrm{eq}}=0$. Check~P4 finds the first negative value at $|u|^2=0.34$ on all three lattices.
+\end{proof}
+\begin{decision}{3}
+A case is accepted only if its lattice Mach number is below a limit (default $0.1$, for the $\mathrm{Ma}^2$ error) and a run-time watchdog enforces $|u|\le\cs$ as a hard bound.
+\end{decision}
+
+\subsection{Storage and Precision}
+
+\begin{proposition}[Deviation storage]\label{prop:dev}
+Let $\fl$ denote rounding to a binary format with unit round-off $\epsilon$. Recovering the perturbation $\delta_i=f_i-t_i$ from a stored $\fl(f_i)$ has absolute error up to $\epsilon\,|t_i+\delta_i|$; storing $\fl(\delta_i)$ has error up to $\epsilon\,|\delta_i|$. The ratio is $|t_i/\delta_i+1|$.
+\end{proposition}
+\begin{proof}
+Immediate from $|\fl(x)-x|\le\epsilon|x|$.
+\end{proof}
+At $\mathrm{Ma}=10^{-2}$ the perturbation is two orders of magnitude below the weight, so deviation storage recovers about two decimal digits; in binary32 this is the difference between five and seven significant digits of the hydrodynamic signal. Check~P9 measures a mean error ratio of $1.6\times10^{4}$ for $|\delta_i|\le10^{-4}t_i$. The same conclusion was reached experimentally in~\cite{lehmann2022accuracy}.
+\begin{decision}{4}
+\olbrs{} keeps the upstream convention of storing $f_i-t_i$ and uses binary32 by default on GPUs.
+\end{decision}
+
+\subsection{Implicit Propagation}
+
+\begin{definition}[Rotated column]
+A column is a storage array $g\colon\Z_N\to\R$ with a shift $s\in\Z_N$. Its logical value at $x\in\Lambda$ is $g[(\ell(x)+s)\bmod N]$.
+\end{definition}
+
+\begin{theorem}[Periodic shift]\label{thm:ps}
+Let population $i$ be a rotated column with shift $s_i$, and let $\delta_i=\sum_a c_{ia}P_a$. Replacing $s_i$ by $s_i-\delta_i$, with the storage unchanged, yields $f_i^{\mathrm{new}}(x)=f_i^{\mathrm{old}}(x-c_i)$ for every $x$ such that $x$ and $x-c_i$ lie in $\Lambda$. In particular this holds for every core cell.
+\end{theorem}
+\begin{proof}
+$\ell$ is affine with linear part $P$, so $\ell(x-c_i)=\ell(x)-\delta_i$. Then
+$f_i^{\mathrm{new}}(x)=g[(\ell(x)+s_i-\delta_i)\bmod N]=g[(\ell(x-c_i)+s_i)\bmod N]=f_i^{\mathrm{old}}(x-c_i)$.
+For a core cell, $x-c_i\in\Lambda$ because $p\ge1$.
+\end{proof}
+\begin{corollary}
+Propagation costs $q$ integer updates per block, independent of $N$, and needs no second lattice. Padding cells receive wrapped values and must be refreshed by communication or boundary operators before they are read.
+\end{corollary}
+Check~P5 compares rotation with explicit streaming on D2Q9 and D3Q19. Fig.~\ref{fig:ps} illustrates the layout.
+
+\begin{proposition}[Contiguous window]\label{prop:ring}
+Let a physical buffer of $N$ cells be mapped at virtual cell addresses $[0,N)$ and again at $[N,2N)$. For every $s\in[0,N)$ the virtual range $[s,s+N)$ contains each physical cell exactly once, and its $k$-th element is physical cell $(s+k)\bmod N$.
+\end{proposition}
+\begin{proof}
+The map $k\mapsto(s+k)\bmod N$ is a bijection of $\Z_N$, and $s+k<2N$.
+\end{proof}
+\begin{decision}{5--6}
+The rotated column is implemented once, in the crate \crate{olb-vmem}, as a type that hands out a single slice of length $N$ at a time. The invariant $0\le s<N$ and the exclusivity of the slice are the complete safety argument for its \texttt{unsafe} code. A fallback with explicit modular indexing is always compiled.
+\end{decision}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=5.2mm,y=5.2mm]
+\fill[olbteal!10] (0,5.0) -- (8,5.0) -- (8,3.4) -- (0,3.4) -- cycle;
+\fill[olbteal!10] (0,5.0) -- (8,5.0) -- (16,3.4) -- (8,3.4) -- cycle;
+\foreach \k in {0,...,7} {\draw[draw=olbnavy,fill=olbmist] (\k,5.0) rectangle ++(1,0.8); \node[font=\scriptsize] at (\k+0.5,5.4) {\k};}
+\node[lab,anchor=west] at (8.4,5.4) {physical buffer, $N=8$};
+\foreach \k in {0,...,7} {\draw[draw=olbgrey,fill=white] (\k,2.6) rectangle ++(1,0.8); \node[font=\scriptsize,text=olbgrey] at (\k+0.5,3.0) {\k};}
+\foreach \k in {0,...,7} {\draw[draw=olbgrey,fill=white] (\k+8,2.6) rectangle ++(1,0.8); \node[font=\scriptsize,text=olbgrey] at (\k+8.5,3.0) {\k};}
+\node[lab,anchor=east] at (16,4.5) {virtual range, mapped twice};
+\draw[olbrust,line width=0.9pt,rounded corners=1pt] (3,1.35) rectangle (11,2.05);
+\node[font=\scriptsize,text=olbrust] at (7,1.7) {window, shift $s=3$};
+\draw[olbteal,line width=0.9pt,rounded corners=1pt] (1,0.25) rectangle (9,0.95);
+\node[font=\scriptsize,text=olbteal] at (5,0.6) {after rotation, $s=3-\delta_i=1$};
+\draw[flow,olbteal] (11.6,1.7) -- (13.4,1.7) |- (9.3,0.6);
+\node[font=\scriptsize,text=olbteal,anchor=west] at (13.5,1.15) {$\delta_i=2$};
+\draw[olbrust,densely dotted] (3,2.05) -- (3,2.6); \draw[olbrust,densely dotted] (11,2.05) -- (11,2.6);
+\draw[olbteal,densely dotted] (1,0.95) -- (1,2.6); \draw[olbteal,densely dotted] (9,0.95) -- (9,1.35);
+\end{tikzpicture}
+\caption{Periodic shift with a doubly mapped buffer. A population is one column; propagation subtracts the neighbour distance $\delta_i=c_i\cdot P$ from the shift, which moves the window and not the data. Every window is one contiguous slice.}\label{fig:ps}
+\end{figure}
+
+\subsection{Scheduling and Decomposition}
+
+\begin{definition}
+An operator $A$ has a read set $R_A$ and a write set $W_A$ of storage locations; its result depends only on $R_A$ and it modifies only $W_A$.
+\end{definition}
+
+\begin{theorem}[Schedule independence]\label{thm:race}
+Let $A_1,\dots,A_m$ be operators with $W_j\cap W_k=\emptyset$ and $W_j\cap R_k=\emptyset$ for all $j\ne k$. Then every sequential order and every parallel interleaving of whole operators produces the same final state, bitwise.
+\end{theorem}
+\begin{proof}
+Under the premise no operator reads or overwrites a location written by another, so each $A_j$ receives the initial values of $R_j$ in every schedule and writes the same values to $W_j$; these are Bernstein's conditions~\cite{bernstein1966}. Each write set is written once, hence the final state is unique.
+\end{proof}
+For a cell-local collision $R_x=W_x$ is the data of cell $x$, and the sets are disjoint for distinct cells. Check~P7 permutes the visiting order at random and obtains identical bits.
+\begin{decision}{7}
+Per-cell kernels run over disjoint mutable chunks, which the Rust borrow checker verifies. Non-local operators declare their read and write field sets as types; the executor places two operators in the same parallel level only if the premise of Theorem~\ref{thm:race} holds. This replaces \olb{}'s manually assigned priorities.
+\end{decision}
+
+\begin{theorem}[Decomposition equivalence]\label{thm:halo}
+Partition a lattice into blocks, each extended by an overlap of width $r\ge1$. Let one step be: collide on all core cells; copy post-collision values into every overlap cell from the block that owns it; propagate. If all blocks execute the same collision code, the core values after any number of steps equal those of the undivided lattice, bitwise.
+\end{theorem}
+\begin{proof}
+By induction on the step number. Assume the pre-collision states agree. For a core cell $x$ of a block and any $i$, the value after propagation is $f_i^\ast(x-c_i)$. Either $x-c_i$ is a core cell of the same block, where $f^\ast$ was computed from agreeing inputs by the same code, or it is an overlap cell, where $f^\ast$ is a copy of the owner's value, computed likewise. Both equal the undivided value.
+\end{proof}
+Check~P6 confirms identical bits for five blocks over thirty steps. If blocks run on different platforms the premise fails and agreement holds only within a tolerance; this is the reason for separate tolerance classes in Section~\ref{sec:validation}.
+\begin{decision}{8}
+The overlap width is computed as the maximum stencil radius of the registered operators, and one exchange per step follows the collision.
+\end{decision}
+
+\subsection{Performance Bound}
+
+\begin{proposition}[Bandwidth bound]\label{prop:roofline}
+Let a scheme read and write every population once per update, with $s$ bytes per value and a lattice larger than the cache. In-place propagation transfers $2qs$ bytes per cell update. A two-lattice scheme with write-allocate transfers $3qs$. With sustained memory bandwidth $B$, the update rate is at most $B/(2qs)$.
+\end{proposition}
+\begin{proof}
+Each of the $q$ values is loaded once and stored once. A store to a line not in cache first loads it unless streaming stores are used, which adds $qs$ for a separate destination lattice. The rate bound follows by division~\cite{williams2009roofline}.
+\end{proof}
+For D3Q19 in binary32 this is 152 bytes per update against 228. On a device sustaining $100$~GB/s the bound is 658 million updates per second.
+\begin{decision}{9}
+All results are reported as a fraction of this bound, and the acceptance target is parity with \olb{}. The port is not justified by inner-loop speed.
+\end{decision}
+
+\subsection{Kernel Generation}
+
+\begin{definition}
+A straight-line program is a finite sequence of assignments $v_k=\mathrm{op}_k(v_{a},v_{b})$ over inputs, with $\mathrm{op}_k\in\{+,-,\times,\div,\sqrt{\ },\mathrm{select}\}$ and no control flow.
+\end{definition}
+
+\begin{proposition}[Exact subexpression sharing]\label{prop:cse}
+Merging two assignments with the same operation and the same operands leaves every output of a straight-line program bitwise unchanged under IEEE~754 arithmetic with a fixed rounding mode and no contraction. Reassociation does not have this property.
+\end{proposition}
+\begin{proof}
+An IEEE operation is a function of its operands, so two assignments with identical operation and operands hold identical values; replacing uses of one by the other changes no operand of any later assignment. Induction over the sequence gives the claim. For the second statement, $(a+b)+c\neq a+(b+c)$ for suitable values~\cite{goldberg1991}.
+\end{proof}
+Check~P8 finds identical bits under sharing and changed results for 22\,\% of reassociated sums.
+
+\begin{proposition}[Portability of straight-line kernels]\label{prop:slp}
+Let $F$ be a Rust function generic over a scalar trait that offers only the operations above and no conversion to a Boolean. Evaluating $F$ on symbolic inputs yields a straight-line program that computes $F$ for every input, and this program has a direct translation to any target that provides those operations elementwise.
+\end{proposition}
+\begin{proof}
+Since $F$ cannot branch on a scalar, its sequence of scalar operations is the same for all inputs; recording it on symbolic inputs captures $F$. Translation is by structural induction over the assignments.
+\end{proof}
+\begin{decision}{10--11}
+Collision kernels are traced once and emitted for each backend. The optimiser has an \emph{exact} mode (sharing only) used for bitwise validation and a \emph{fast} mode (algebraic rewriting with equality saturation~\cite{willsey2021egg}) accepted by tolerance. The 444 generated headers of \olb{} are not translated.
+\end{decision}
+
+\subsection{Load Balancing and Reductions}
+
+\begin{theorem}[Block assignment]\label{thm:lpt}
+Assigning weighted blocks to $m$ identical devices so as to minimise the largest load is NP-hard. The longest-processing-time-first rule yields a largest load at most $\tfrac43-\tfrac1{3m}$ times the optimum~\cite{graham1969bounds}.
+\end{theorem}
+\begin{proof}
+For $m=2$ the decision version is the partition problem. The bound is Graham's theorem.
+\end{proof}
+Check~P10 confirms the bound on 600 random instances against exhaustive search and reproduces the tight ratio $11/9$ for $m=3$.
+\begin{decision}{12}
+Blocks are assigned by longest-processing-time first on weights equal to the cell count divided by the measured throughput of the candidate device.
+\end{decision}
+
+\begin{proposition}[Reproducible reduction]\label{prop:tree}
+If a global sum is defined as the value of a fixed balanced binary tree over the globally ordered cells, the result does not depend on how the leaves are distributed over processes.
+\end{proposition}
+\begin{proof}
+The value of each tree node is a function of the leaves below it. Any distribution evaluates the same nodes with the same operands.
+\end{proof}
+Check~P11 obtains one result for six rank counts with the tree and six different results with per-rank summation; reproducible summation without a fixed tree is treated in~\cite{demmel2015reproducible}.
+\begin{decision}{13}
+In deterministic mode all global reductions use the fixed tree and accumulate in binary64; the default mode uses per-rank sums and is reproducible only for a fixed rank count.
+\end{decision}
+
+\subsection{Differentiation}
+
+\begin{proposition}[Forward mode]\label{prop:ad}
+Evaluating a straight-line program on dual numbers $a+a'\varepsilon$, $\varepsilon^2=0$, with input tangents $e_j$ returns the exact partial derivatives of every output with respect to input $j$.
+\end{proposition}
+\begin{proof}
+Each operation on dual numbers implements the chain rule for that operation; induction over the assignments.
+\end{proof}
+Check~P12 confirms $\partial f^\ast_i/\partial\omega=f_i^{\mathrm{eq}}-f_i$ exactly. For reverse mode over $T$ steps, binomial checkpointing reverses $T\le\binom{c+r}{c}$ steps with $c$ stored states and $r$ repeated forward sweeps~\cite{griewank2000revolve}; for $T=10^5$ steps, thirty checkpoints and five sweeps suffice because $\binom{35}{5}=324{,}632$.
+\begin{decision}{14}
+One scalar trait serves binary32, binary64, rationals (tests), dual numbers and the tracer. Reverse mode uses a tape per step with binomial checkpointing.
+\end{decision}
+
+\subsection{Units}
+
+\begin{proposition}[Dimensional homogeneity]\label{prop:units}
+Let every quantity type carry an exponent vector in $\Z^7$ and a tag in $\{\mathrm{lattice},\mathrm{physical}\}$, let multiplication add and division subtract vectors, and let addition and comparison require equal vectors and tags. Then every well-typed expression is dimensionally homogeneous and never mixes lattice and physical values.
+\end{proposition}
+\begin{proof}
+Structural induction over expressions; the typing rules are the homogeneity conditions~\cite{kennedy1994dimension}.
+\end{proof}
+\begin{decision}{15}
+Bare floating-point numbers do not cross public interfaces as physical quantities; conversion occurs only in the unit converter.
+\end{decision}
+
+\subsection{Admission of Neural Predictions}
+
+\begin{proposition}[Admissible projection]\label{prop:guard}
+Let a model predict $\hat\rho>0$ and $\hat u$ per cell and let $0<\mathrm{Ma}_{\max}\le1$. Define $\Pi(\hat u)=\hat u\,\min\{1,\mathrm{Ma}_{\max}\cs/|\hat u|\}$ and $f_i=f_i^{\mathrm{eq}}(\hat\rho,\Pi(\hat u))+\theta f_i^{\mathrm{neq}}$ where $f^{\mathrm{neq}}$ has vanishing zeroth and first moments and $\theta\in[0,1]$ is the largest value with $f_i\ge0$ for all $i$. Then (a)~$\sum_if_i=\hat\rho$ and $\sum_ic_if_i=\hat\rho\,\Pi(\hat u)$; (b)~$f_i\ge0$; (c)~$\Pi$ is the identity on admissible inputs.
+\end{proposition}
+\begin{proof}
+(a) by Prop.~\ref{prop:cons} and the moment condition on $f^{\mathrm{neq}}$. (b) holds at $\theta=0$ by Prop.~\ref{prop:pos}; the admissible $\theta$ form a closed interval containing $0$ because the constraints are linear in $\theta$. (c) by definition.
+\end{proof}
+\begin{decision}{16}
+No model output enters a lattice except through this projection, followed by a verification window of solver steps in which the conservation and Mach watchdogs are active.
+\end{decision}
+
+Table~\ref{tab:checks} summarises the machine checks.
+
+\begin{table}[t]
+\caption{Machine checks (all pass; run time about 30 s)}\label{tab:checks}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}l l L@{}}
+\toprule
+Check & Statement & Method\\
+\midrule
+P1, P2 & Prop.~\ref{prop:iso}; opposite table & exact, 7 lattices from source\\
+P3 & Prop.~\ref{prop:cons} & exact, 75 rational states\\
+P4 & Prop.~\ref{prop:pos} & exact grid search\\
+P5 & Theorem~\ref{thm:ps} & 2-D and 3-D, 5 steps\\
+P6 & Theorem~\ref{thm:halo} & bitwise, binary64\\
+P7 & Theorem~\ref{thm:race} & bitwise, random order\\
+P8 & Prop.~\ref{prop:cse} & bitwise, 20{,}000 samples\\
+P9 & Prop.~\ref{prop:dev} & binary32 rounding\\
+P10 & Theorem~\ref{thm:lpt} & exhaustive optimum\\
+P11 & Prop.~\ref{prop:tree} & bitwise, 6 rank counts\\
+P12 & Prop.~\ref{prop:ad} & exact dual numbers\\
+P13 & Prop.~\ref{prop:roofline} & arithmetic\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =====================================================================================
+\section{Architecture}\label{sec:arch}
+
+\subsection{Layers}
+Fig.~\ref{fig:arch} shows the seven layers. A crate depends only on its own layer or a lower one; a build task enforces the rule. Layers L0 and L1 are the port of the \olb{} core. L2 ports models, geometry and input and output. L3 to L6 are new.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[node distance=1.2mm]
+\def\W{168mm}
+\newcommand{\layerrow}[4]{% name, y, label, content
+  \node[layer,minimum width=\W,minimum height=8.6mm,anchor=south west] (#1) at (0,#2) {};
+  \node[lab,anchor=west] at ([xshift=1mm]#1.west) {#3};
+}
+\layerrow{l6}{54mm}{L6 Frontends}{}
+\layerrow{l5}{45mm}{L5 Control plane}{}
+\layerrow{l4}{36mm}{L4 Intelligence}{}
+\layerrow{l3}{27mm}{L3 Domain packs}{}
+\layerrow{l2}{18mm}{L2 Simulation}{}
+\layerrow{l1}{9mm}{L1 Lattice engine}{}
+\layerrow{l0}{0mm}{L0 Foundations}{}
+% L6
+\node[aibox,minimum width=44mm] at ([xshift=54mm]l6.west) {Studio: Tauri 2, React, Nivo, vtk.js};
+\node[aibox,minimum width=34mm] at ([xshift=97mm]l6.west) {\crate{olb-tui}: Ratatui};
+\node[aibox,minimum width=40mm] at ([xshift=139mm]l6.west) {\crate{olb-viz}: egui + wgpu};
+% L5
+\node[rustbox,minimum width=44mm] at ([xshift=54mm]l5.west) {\crate{olb-serve}: REST, WebSocket};
+\node[rustbox,minimum width=34mm] at ([xshift=97mm]l5.west) {\crate{olb-agent}: MCP};
+\node[rustbox,minimum width=40mm] at ([xshift=139mm]l5.west) {\crate{olb-cli}};
+% L4
+\node[aibox,minimum width=44mm] at ([xshift=54mm]l4.west) {\crate{olb-ml}: FieldModel, guard};
+\node[rustbox,minimum width=34mm] at ([xshift=97mm]l4.west) {\crate{olb-data}};
+\node[rustbox,minimum width=19mm] at ([xshift=128.5mm]l4.west) {\crate{olb-ad}};
+\node[rustbox,minimum width=19mm] at ([xshift=149.5mm]l4.west) {\crate{olb-opt}};
+% L3
+\node[hot,minimum width=62mm] at ([xshift=63mm]l3.west) {\crate{olb-bio}: healthcare};
+\node[hot,minimum width=62mm] at ([xshift=128mm]l3.west) {\crate{olb-cosmo}: beauty and cosmetics};
+% L2
+\foreach \n/\x/\w in {case/41/18.5,geometry/61/18.5,boundary/81/18.5,couplings/101/18.5,particles/121/18.5,functors/141/18.5,io/158/12} {
+  \node[rustbox,minimum width=\w mm] at ([xshift=\x mm]l2.west) {\crate{\n}};}
+% L1
+\node[rustbox,minimum width=22mm] at ([xshift=43mm]l1.west) {\crate{olb-lattice}};
+\node[rustbox,minimum width=18mm] at ([xshift=64.5mm]l1.west) {\crate{olb-comm}};
+\node[rustbox,minimum width=22mm] at ([xshift=86mm]l1.west) {\crate{olb-codegen}};
+\node[rustbox,minimum width=11mm] at ([xshift=104mm]l1.west) {cpu};
+\node[hot,minimum width=11mm] at ([xshift=116.5mm]l1.west) {simd};
+\node[rustbox,minimum width=11mm] at ([xshift=129mm]l1.west) {wgpu};
+\node[hot,minimum width=11mm] at ([xshift=141.5mm]l1.west) {cuda};
+\node[hot,minimum width=14mm] at ([xshift=155.5mm]l1.west) {ffi (C++)};
+% L0
+\foreach \n/\x in {olb-core/43,olb-descriptor/66,olb-field/112,olb-cell/133,olb-dynamics/155} {
+  \node[rustbox,minimum width=20mm] at ([xshift=\x mm]l0.west) {\crate{\n}};}
+\node[hot,minimum width=20mm] at ([xshift=89mm]l0.west) {\crate{olb-vmem}};
+% legend
+\node[rustbox,minimum width=4mm,minimum height=3mm,anchor=west] (lg1) at (0,-5mm) {};
+\node[font=\scriptsize,anchor=west] at ([xshift=0.5mm]lg1.east) (lt1) {safe Rust};
+\node[hot,minimum width=4mm,minimum height=3mm,anchor=west] (lg2) at ([xshift=4mm]lt1.east) {};
+\node[font=\scriptsize,anchor=west] at ([xshift=0.5mm]lg2.east) (lt2) {audited \texttt{unsafe} or domain pack};
+\node[aibox,minimum width=4mm,minimum height=3mm,anchor=west] (lg3) at ([xshift=4mm]lt2.east) {};
+\node[font=\scriptsize,anchor=west] at ([xshift=0.5mm]lg3.east) (lt3) {user-facing or model-facing};
+\node[note,anchor=east] at (\W,-5mm) {dependencies point downwards only};
+\end{tikzpicture}
+\caption{Layered architecture of \olbrs{}. L0--L2 port the \olb{} functionality; L3--L6 are new. In L2 the crate prefix \texttt{olb-} is omitted; in L1 the boxes \emph{cpu} to \emph{ffi} are the platform crates.}\label{fig:arch}
+\end{figure*}
+
+\subsection{Core Abstractions}
+The cell concept of \olb{} becomes a trait; a model is a type whose \texttt{collide} is generic over the cell and the scalar. Listing~\ref{lst:traits} shows the essential signatures. Three points differ from the C++ design.
+\begin{itemize}
+\item \textbf{Scalar as a trait.} The same model is instantiated with machine numbers, rationals, dual numbers and a tracing type (Props.~\ref{prop:cons}, \ref{prop:ad}, \ref{prop:slp}).
+\item \textbf{Access sets as types.} An operator names the fields it reads and writes and its stencil radius, which feed Theorems~\ref{thm:race} and~\ref{thm:halo}.
+\item \textbf{Stable language only.} The array of $q$ populations is an associated type generated per descriptor, because constant expressions in generic parameters are not stable.
+\end{itemize}
+
+\begin{lstlisting}[caption={Core traits (abridged).},label={lst:traits},float=t]
+pub trait Real: Copy + Add<Output=Self> + ... {
+    fn from_ratio(n: i64, d: i64) -> Self;
+    fn select(c: Mask<Self>, a: Self, b: Self) -> Self;
+}
+pub trait Descriptor: 'static {
+    const D: usize;  const Q: usize;
+    const C: &'static [[i8; 3]];
+    const W: &'static [(i64, i64)];   // exact weights
+    type Pops<R: Real>: AsMut<[R]> + Copy;
+}
+pub trait Cell<R: Real, D: Descriptor> {
+    fn pop(&self, i: usize) -> R;      // f_i - t_i
+    fn set_pop(&mut self, i: usize, v: R);
+    fn field<F: Field>(&self) -> F::Value<R>;
+}
+pub trait Dynamics<R: Real, D: Descriptor> {
+    type Params: ParamList;
+    fn collide<C: Cell<R, D>>(c: &mut C, p: &P<R>)
+        -> CellStatistic<R>;
+}
+pub trait Operator<R: Real, D: Descriptor> {
+    const RADIUS: u8;                 // overlap
+    type Reads: FieldList;  type Writes: FieldList;
+    fn apply<C: NeighbourCell<R, D>>(c: &mut C);
+}
+\end{lstlisting}
+
+\subsection{Time Step}
+One step is a directed acyclic graph (Fig.~\ref{fig:step}). Collision runs per group of cells with the same model; propagation is the rotation of Theorem~\ref{thm:ps}; operators are placed in levels by their access sets; one exchange refreshes the overlap.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=2.6mm and 2.4mm]
+\node[hot,minimum width=17mm] (col) {collide\\(per model)};
+\node[rustbox,right=of col,minimum width=14mm] (rot) {rotate\\$O(q)$};
+\node[rustbox,right=of rot,minimum width=17mm] (pc) {post-collide\\operators};
+\node[rustbox,right=of pc,minimum width=13mm] (pack) {pack};
+\node[cbox,below=4.5mm of pack,minimum width=13mm] (ex) {exchange};
+\node[rustbox,left=of ex,minimum width=17mm] (un) {unpack};
+\node[rustbox,left=of un,minimum width=14mm] (ps) {boundaries,\\couplings};
+\node[rustbox,left=of ps,minimum width=17mm] (red) {reduce,\\sample};
+\draw[flow] (col)--(rot); \draw[flow] (rot)--(pc); \draw[flow] (pc)--(pack); \draw[flow] (pack)--(ex);
+\draw[flow] (ex)--(un); \draw[flow] (un)--(ps); \draw[flow] (ps)--(red);
+\draw[dflow] (red.south) -- ++(0,-2.5mm) -| node[pos=0.25,below,note] {next step} ([xshift=-12mm]col.south west) |- (col.west);
+\end{tikzpicture}
+\caption{Time step as a graph. Operators within one box that satisfy Theorem~\ref{thm:race} execute concurrently; the exchange (shared memory or MPI) is the only step that leaves a block.}\label{fig:step}
+\end{figure}
+
+\subsection{Kernel Pipeline}
+Fig.~\ref{fig:codegen} shows the path from a model to executable kernels. Tracing instantiates the model with a symbolic scalar; a model that tries to branch on a value does not compile and must use \texttt{select}. Each emitter consists of a small memory-access template (column index, shift, overlap indirection, vector width) and a statement printer, so the cost of a new model is independent of the number of backends. Every emitted kernel is compared with the traced reference on random cells before use.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=3mm and 2.6mm]
+\node[rustbox,minimum width=19mm] (model) {model in Rust\\(generic scalar)};
+\node[rustbox,right=of model,minimum width=13mm] (trace) {trace};
+\node[rustbox,right=of trace,minimum width=14mm] (ssa) {SSA};
+\node[hot,right=of ssa,minimum width=19mm] (opt) {optimise\\exact $|$ fast};
+\node[rustbox,below=9mm of model.south west,anchor=north west,minimum width=17mm] (e1) {Rust scalar};
+\node[rustbox,right=1.6mm of e1,minimum width=17mm] (e2) {Rust SIMD};
+\node[rustbox,right=1.6mm of e2,minimum width=17mm] (e3) {WGSL};
+\node[rustbox,right=1.6mm of e3,minimum width=17mm] (e4) {CUDA C};
+\node[cbox,below=4mm of e1,minimum width=17mm] (r1) {rustc};
+\node[cbox,below=4mm of e2,minimum width=17mm] (r2) {rustc + pulp};
+\node[cbox,below=4mm of e3,minimum width=17mm] (r3) {naga, wgpu};
+\node[cbox,below=4mm of e4,minimum width=17mm] (r4) {NVRTC};
+\draw[flow] (model)--(trace); \draw[flow] (trace)--(ssa); \draw[flow] (ssa)--(opt);
+\coordinate (bus) at ($(e1.north)+(0,3.2mm)$);
+\draw[flow] (opt.south) |- (bus -| e4.north) -- (e4.north);
+\foreach \e in {e1,e2,e3} {\draw[flow] (bus -| \e.north) -- (\e.north);}
+\draw[draw=olbnavy,line width=0.45pt] (bus -| e1.north) -- (bus -| e4.north);
+\foreach \a/\b in {e1/r1,e2/r2,e3/r3,e4/r4} {\draw[flow] (\a)--(\b);}
+\node[note,below=1.2mm of r2.south east,anchor=north] {cache key: hash(SSA, backend, precision, template)};
+\end{tikzpicture}
+\caption{Kernel pipeline. One traced program is optimised once and printed for four targets. The \olb{} platforms for HIP and SYCL are reached through the C++ boundary instead.}\label{fig:codegen}
+\end{figure}
+
+% =====================================================================================
+\section{Accelerators and the C/C++ Boundary}\label{sec:accel}
+
+The design goal asks for CPU, GPU, TPU and XPU support and for keeping the best C and C++ components. Table~\ref{tab:backends} states what is achievable with evidence and what is not.
+
+\begin{table}[t]
+\caption{Execution targets}\label{tab:backends}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}l L l@{}}
+\toprule
+Target & Mechanism & Tier\\
+\midrule
+CPU scalar & generated Rust, threads over blocks & 0\\
+CPU SIMD & generated Rust, run-time dispatch (AVX2, AVX-512, NEON) & 1\\
+GPU portable & WGSL on wgpu: Vulkan, Metal, DX12, WebGPU; binary32 only & 1\\
+GPU NVIDIA & emitted CUDA C, run-time compiled; virtual-memory ring & 2\\
+GPU AMD (HIP) & \olb{} platform through generated C shims & 3\\
+Intel XPU (SYCL) & \olb{} platform through generated C shims & 3\\
+TPU & served inference only; solver emitter is research & 4\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph*{Portable GPU first} The wgpu backend reaches NVIDIA, AMD, Intel and Apple devices and the browser from one emitter and contains no \texttt{unsafe} code. Its two known limits follow from the shading language: no binary64, which Prop.~\ref{prop:dev} makes acceptable, and no virtual-memory ring, so the shift is applied by modular indexing in the shader. Whether this reaches the performance target is not known; it is measured at gate G3, and the native CUDA backend is pulled forward if it does not.
+
+\paragraph*{TPU} A tensor processing unit executes tensor programs compiled by XLA, and no Rust runtime targets it. By Theorem~\ref{thm:ps} and Prop.~\ref{prop:slp} an LBM step is such a program (an elementwise map and one roll per population), which is how solvers written in JAX reach these devices~\cite{ataei2024xlb}; frameworks for GPU portability in C++ are compared in~\cite{martin2023frameworks}. We therefore commit to the TPU only as an inference device for served models and list a StableHLO emitter as research without a date.
+
+\paragraph*{What remains in C and C++} MPI implementations and vendor runtimes are tuned by their suppliers and are used through bindings. The HIP and SYCL platforms of \olb{} are proven on large systems and have no production Rust equivalent, so they are wrapped, one generated C shim per registered instantiation. The unmodified \olb{} is kept permanently as the numerical oracle and is never shipped. A foreign component stays as long as it is faster or more complete than the Rust alternative and sits behind a trait that can be re-implemented without touching callers.
+
+% =====================================================================================
+\section{Intelligence Layer}\label{sec:ai}
+
+\subsection{Smiley Core}
+Smiley is a desktop and browser workspace for local language models. We examined its source. Its engine, Smiley Core, is about 29{,}600 lines of Rust with a single dependency; it reads GGUF and safetensors files, implements quantised matrix kernels for CPUs, shares one batched pass among several users, and serves an interface compatible with the common chat-completion protocol on the local host. It does not execute field models today. The integration is therefore defined in three planes (Fig.~\ref{fig:smiley}).
+\begin{itemize}
+\item \textbf{S1, language plane (available).} A local model plans and operates simulations by calling the tools of \crate{olb-agent} through the Model Context Protocol~\cite{mcp2026spec}. No case data leaves the machine.
+\item \textbf{S2, field plane (proposed extension).} A tensor-in, tensor-out session type in Smiley Core would serve operator-transformer field models. The interface is specified in Appendix~\ref{app:smiley}. Until it exists, an ONNX Runtime backend implements the same trait.
+\item \textbf{S3, embedded plane (available).} The engine crate is linked into the desktop shell for an offline assistant.
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=3mm and 4mm]
+\node[aibox,minimum width=34mm,minimum height=13mm] (sm) {};
+\node[lab,anchor=north] at (sm.north) {Smiley Core};
+\node[font=\scriptsize,anchor=south] at (sm.south) {language session $|$ \emph{field session}};
+\node[rustbox,right=14mm of sm.north east,anchor=north west,minimum width=26mm] (agent) {\crate{olb-agent}\\tools, policy};
+\node[rustbox,below=6mm of agent,minimum width=26mm] (ml) {\crate{olb-ml}\\FieldModel};
+\node[hot,below=4mm of ml,minimum width=26mm] (guard) {projection and\\verification window};
+\node[rustbox,below=4mm of guard,minimum width=26mm] (lat) {lattice};
+\node[cbox,minimum width=34mm,anchor=east] (ort) at ([xshift=-14mm,yshift=-1.5mm]ml.west) {ONNX Runtime backend};
+\draw[flow] ([yshift=2mm]sm.east) -- node[above,font=\scriptsize] {S1 tools} ([yshift=2mm]sm.east -| agent.west);
+\draw[dflow] ([yshift=-3mm]sm.east) -- ++(7mm,0) |- ([yshift=1.5mm]ml.west);
+\node[font=\scriptsize,anchor=west] at ([xshift=7.5mm,yshift=-6.5mm]sm.east) {S2};
+\draw[flow] (ort.east) -- ([yshift=-1.5mm]ml.west);
+\draw[flow] (ml)--(guard); \draw[flow] (guard)--(lat);
+\draw[flow] (agent.east) -- ++(4mm,0) |- node[pos=0.25,right,font=\scriptsize,align=left] {run,\\steer} (lat.east);
+\node[note,anchor=north west,align=left] at ([yshift=-3mm]ort.south west) {dashed (S2): requires an\\extension of Smiley Core};
+\end{tikzpicture}
+\caption{Integration with Smiley Core. Language models act through tools; field-model outputs reach the lattice only through the projection of Prop.~\ref{prop:guard}.}\label{fig:smiley}
+\end{figure}
+
+\subsection{Roles of Field Models}
+Section~\ref{sec:background} cites the pretrained models and datasets. \olbrs{} assigns them five roles (Table~\ref{tab:roles}); in each role the solver remains the authority.
+
+\begin{table}[t]
+\caption{Roles of fluid-dynamics field models}\label{tab:roles}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}l L L@{}}
+\toprule
+Role & Function & Safeguard\\
+\midrule
+Data engine & solver produces training trajectories with manifests & deterministic mode\\
+Verifier & solver rollout scores a prediction & none needed\\
+Warm start & prediction initialises the lattice & Prop.~\ref{prop:guard} and window\\
+Closure & learned sub-grid or wall term in the collision & per-step guard, classical fallback\\
+Surrogate & model answers without simulation & verifier error for the regime\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Agent Interface}
+The agent server exposes case creation, validation, cost estimation, submission, steering, checkpointing, post-processing, comparison with references, dataset export and gradient queries. All tools share the schema generated from the typed case model. Policy is enforced outside the model: budgets, allowed paths and model bundles, no code loading and an audit log. Text found inside geometry or case files is treated as data.
+
+% =====================================================================================
+\section{Control Plane, Frontends and Visualisation}\label{sec:ui}
+
+One server process owns all runs and offers three protocols: REST for commands, WebSocket for event and field streams, and the Model Context Protocol for agents (Fig.~\ref{fig:control}). Frontends are stateless clients, so closing a window never stops a run and the same panel works on a workstation and against a remote cluster.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=3mm and 3mm]
+\node[aibox,minimum width=25mm] (studio) {Studio\\Tauri, React};
+\node[aibox,right=of studio,minimum width=19mm] (tui) {TUI\\Ratatui};
+\node[aibox,right=of tui,minimum width=19mm] (agent) {Agents\\MCP};
+\node[aibox,right=of agent,minimum width=14mm] (cli) {CLI};
+\node[rustbox,below=7mm of $(studio.south west)!0.5!(cli.south east)$,minimum width=84mm] (serve) {\crate{olb-serve}: run registry, event bus, field level-of-detail, policy};
+\node[rustbox,below=6mm of serve.south west,anchor=north west,minimum width=26mm] (run1) {run A (CPU)};
+\node[rustbox,right=3mm of run1,minimum width=26mm] (run2) {run B (GPU)};
+\node[cbox,right=3mm of run2,minimum width=26mm] (store) {Zarr, VTI,\\provenance};
+\foreach \n/\t in {studio/{REST, WebSocket},tui/{REST, WS},agent/MCP,cli/REST} {\draw[flow,<->] (\n.south) -- node[right,font=\tiny,text=olbgrey] {\t} (\n.south |- serve.north);}
+\foreach \n in {run1,run2,store} {\draw[flow,<->] (\n.north) -- (\n.north |- serve.south);}
+\end{tikzpicture}
+\caption{Control plane. All frontends are clients of one server; runs and stored results outlive any frontend.}\label{fig:control}
+\end{figure}
+
+\paragraph*{Frontends} The desktop and web panel uses Tauri~2 with React; dashboards use Nivo, and three-dimensional views use vtk.js. The terminal panel uses Ratatui and is intended for cluster sessions over SSH: a run list, residual and throughput sparklines, a device table and logs. A native viewer built on egui and wgpu shares the GPU device with the solver and reads fields without a copy.
+
+\paragraph*{Choice of visualisation libraries} Table~\ref{tab:viz} records the selection. vtk.js is the only maintained browser library built for volumetric scientific data, and it reads the image-data files that \olbrs{} writes. Its React wrapper requires an older React version and is not used. Nivo has had no release for nineteen months, so chart components are wrapped and Apache ECharts is the named fallback. For hand-off to established tools, fields are written as VTK image data for ParaView~\cite{ahrens2005paraview,hanwell2015vtk} and as Zarr arrays; in-situ coupling~\cite{ayachit2015catalyst,bauer2016insitu} and server-side rendering with trame~\cite{jourdain2025trame} are deferred options for fields too large for a browser, whose practical limits are studied in~\cite{usher2020interactive}.
+
+\begin{table}[t]
+\caption{Visualisation components}\label{tab:viz}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}l l L@{}}
+\toprule
+Need & Choice & Reason\\
+\midrule
+Web 3-D fields & vtk.js & slices, isosurfaces, streamlines, volumes; reads VTI\\
+Web charts & Nivo & React-native dashboards; ECharts as fallback\\
+Native 3-D & wgpu renderer & zero-copy access to solver buffers\\
+Native interface & egui & immediate mode, same device\\
+Diagnostics & Rerun (optional) & time-series logging\\
+Rejected & deck.gl, regl, Bevy, kiss3d & geospatial focus, unmaintained, engine overhead, limited features\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =====================================================================================
+\section{Domain Packs}\label{sec:domains}
+
+A domain pack contains cases, parameter libraries with units and provenance, functors and report templates. It adds no kernels: every model it uses is a registered instantiation of the core.
+
+\subsection{Healthcare}
+LBM is established in hemodynamics because voxel geometries are obtained directly from medical images and the method scales on parallel machines: HemeLB~\cite{mazzeo2008hemelb,zacharoudiou2023hemelbgpu} and HARVEY~\cite{randles2015massively,tanade2024longitudinal} simulate vascular trees up to the full body, and LBM studies cover aneurysms~\cite{hosseini2022aneurysm}, aortic coarctation from magnetic resonance imaging~\cite{mirzaee2017coarctation}, wall shear stress~\cite{stahl2010wss}, the regulatory nozzle benchmark~\cite{huang2022fdanozzle} and cellular blood rheology~\cite{zavodszky2017hemocell}. \olb{} itself has been used for subject-specific blood-flow ensembles~\cite{leistikow2026ensembles} and for particle and fibre deposition in the nasal cavity and airways~\cite{henn2016nasal,prinz2022children,prinz2025fibers}. These capabilities serve the medical digital twin~\cite{corralacero2020digitaltwin,laubenbacher2024digital,katsoulakis2024digital,niederer2021scaling}. Table~\ref{tab:bio} maps each capability to functionality verified in the \olb{} source and to the additions of \olbrs{}. Computational evidence for medical devices is assessed by its credibility for a context of use~\cite{fda2023credibility,viceconti2021insilico}; each run of the pack therefore produces an evidence bundle with provenance, a convergence study, the oracle comparison and uncertainty estimates. The pack is for research use and makes no clinical claim.
+
+\begin{table}[t]
+\caption{Healthcare pack}\label{tab:bio}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}L L L@{}}
+\toprule
+Capability & Present upstream & Added\\
+\midrule
+Vessel and airway geometry & STL voxelisation; aorta and aneurysm cases & DICOM and NIfTI masks to material numbers\\
+Blood rheology & Carreau--Yasuda, Casson, power law & parameter sets with provenance\\
+Hemodynamic indices & wall-shear-stress functor & time-averaged and oscillatory indices\\
+Boundary conditions & velocity, pressure, convective & Womersley inflow, Windkessel outlets\\
+Respiratory transport & bifurcation deposition case & regional deposition by particle size\\
+Devices & nozzle and pump cases & regulatory benchmark nozzle, hemolysis index\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Beauty and Cosmetics}
+Cosmetic products are structured fluids: emulsions, gels, foams and suspensions whose manufacture and application are governed by rheology, interfacial dynamics and diffusion, the domain of soft flowing matter in which LBM is widely used~\cite{tiribocchi2025soft}. Relevant building blocks have been validated in the literature: droplet deformation and break-up in shear and in turbulent dispersions~\cite{komrakova2014drop,komrakova2015turbulent,mukherjee2019droplet}, power-law, Bingham and Herschel--Bulkley rheology~\cite{gabbanelli2005powerlaw,benzi2010hb,lugarini2020viscoplastic,lugarini2024bingham,dzanic2026nonnewtonian}, stirred vessels~\cite{kersebaum2024stirred,haringa2023lifelines}, foaming with free surfaces~\cite{koerner2005foam} and liquid jets~\cite{bagheri2023jet}. Table~\ref{tab:cosmo} lists the capabilities. Skin permeation is modelled as diffusion and partitioning in the stratum corneum~\cite{mitragotri2011skin,chen2016insilico}; such in-silico assessment matters where animal testing of cosmetic ingredients is prohibited~\cite{krumpholz2024computational,vasiljev2025animal,goveyscotland2023skin}. We found no validated LBM study of cosmetic spray atomisation, fibre wetting or viscoplastic mixing in vessels; the corresponding rows of the table are development targets, not established capabilities.
+
+\begin{table}[t]
+\caption{Beauty and cosmetics pack}\label{tab:cosmo}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}L L L@{}}
+\toprule
+Capability & Present upstream & Added\\
+\midrule
+Creams and gels & power law with yield stress, Carreau--Yasuda & fitting of rheometer curves\\
+Emulsification & shear and four-roll-mill droplet cases; free-energy and pseudopotential models & droplet size distribution\\
+Mixing vessels & rotor and pump cases, porous-element FSI & mixing time, power number\\
+Encapsulation & ternary microfluidic case & junction geometries\\
+Skin permeation & advection--diffusion, adsorption & brick-and-mortar generator, flux and lag time\\
+Sprays, wetting, foams & splashing, contact angle, bubble cases & deposition on scanned surfaces, fibre arrays\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =====================================================================================
+\section{Validation and Porting Strategy}\label{sec:validation}
+
+\subsection{Differential Validation}
+The port is accepted on evidence from the unmodified C++ code (Fig.~\ref{fig:oracle}). Golden data for an operator is recorded before the operator is written. A lock-step comparer runs both engines on a small lattice and reports the first step, cell and population that differ. Table~\ref{tab:tol} gives the tolerance classes. Class T1 is bitwise: by Theorems~\ref{thm:race} and~\ref{thm:halo} and Prop.~\ref{prop:cse} a correct scalar implementation in exact optimiser mode has no legitimate source of deviation, so any difference is a defect. The other classes are proposals until the variability of \olb{} against itself has been measured; a tolerance is never set tighter than that spread.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=3mm and 4mm]
+\node[cbox,minimum width=26mm] (olb) {\olb{} C++\\(pinned commit)};
+\node[rustbox,right=24mm of olb,minimum width=26mm] (rs) {\olbrs{}};
+\node[rustbox,below=5mm of olb,minimum width=26mm] (rec) {record--replay\\per operator};
+\node[rustbox,below=5mm of rs,minimum width=26mm] (lock) {lock-step\\dual run};
+\node[hot,below=5mm of $(rec.south west)!0.5!(lock.south east)$,minimum width=76mm] (cmp) {comparer: tolerance classes T0 \ldots{} T6, first divergent step, cell and population};
+\node[cbox,below=5mm of cmp.south west,anchor=north west,minimum width=26mm] (lit) {literature data};
+\node[aibox,below=5mm of cmp.south east,anchor=north east,minimum width=26mm] (rep) {report and gate};
+\draw[flow] (olb)--(rec); \draw[flow] (rs)--(lock);
+\draw[flow] (olb.south east) -- (lock.north west);
+\draw[flow] (rec.east) -- node[above,font=\scriptsize] {golden data} (lock.west);
+\draw[flow] (rec.south) -- (rec.south |- cmp.north);
+\draw[flow] (lock.south) -- (lock.south |- cmp.north);
+\draw[flow] (lit.north) -- (lit.north |- cmp.south);
+\draw[flow] (rep.north |- cmp.south) -- (rep.north);
+\end{tikzpicture}
+\caption{Differential validation. The C++ code is the oracle for equivalence; literature data is the reference for physics, independent of the oracle.}\label{fig:oracle}
+\end{figure}
+
+\begin{table}[t]
+\caption{Tolerance classes}\label{tab:tol}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}l L l@{}}
+\toprule
+Class & Quantity & Tolerance\\
+\midrule
+T0 & decomposition, material numbers, index maps & exact\\
+T1 & populations, scalar CPU, binary64, exact mode & bitwise\\
+T1$'$ & populations, other backends or fast mode & $10^{-5}$ / $10^{-12}$\\
+T2 & macroscopic fields, laminar & $10^{-3}$ / $10^{-6}$\\
+T3 & order of convergence & $\pm0.1$\\
+T4 & statistics of unsteady flows & oracle spread\\
+T5 & conservation drift & oracle $+10\,\%$\\
+T6 & gradients against central differences & $10^{-6}$\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Porting Rules}
+\begin{enumerate}
+\item Port behaviour, not syntax: the unit of work is a model instantiation reachable from an example, not a file.
+\item Build a walking skeleton first; every phase ends with a runnable, benchmarked system.
+\item Generate hot kernels and write the remainder by hand.
+\item A foreign kernel may substitute a missing Rust kernel behind a trait, with an expiry.
+\item No requirement is closed on an estimate.
+\end{enumerate}
+The port is carried out with AI coding assistants in separate roles: an architect session, implementer sessions that own one crate each, and a reviewer session without authoring context. Human maintainers sign off physics, \texttt{unsafe} code, tolerances and gates. Safeguards against typical assistant errors are exhaustive orientation tables for boundaries, bitwise tests that detect reordered arithmetic, hold-out cases that implementer sessions never see, and dependency checks against invented packages.
+
+% =====================================================================================
+\section{Discussion and Limitations}
+
+\paragraph*{What the proofs do not cover} The propositions establish that the chosen layout and schedule preserve the semantics of the method. They say nothing about the accuracy of the method for a given flow, about floating-point error growth, or about defects in code. Those are addressed by convergence studies, tolerance classes and differential tests.
+
+\paragraph*{Performance is unproven} The bound of Prop.~\ref{prop:roofline} shows that parity is the correct target, but whether generated Rust and WGSL kernels reach parity is an empirical question that this report does not answer. The roadmap places the first measurement at gate G2.
+
+\paragraph*{Dependencies on other roadmaps} The field plane depends on an extension of Smiley Core; HIP, SYCL and TPU support depends on toolchains outside the Rust ecosystem. Each has a fallback inside the design.
+
+\paragraph*{Licence} \olb{} is licensed under the GPL, version~2 or later. Several selected libraries are available only under the Apache licence, version~2, which is compatible with GPL version~3 but not version~2. \olbrs{} is therefore planned under GPL version~3 or later, subject to legal review.
+
+\paragraph*{Regulated use} Results for clinical or product-safety decisions require a quality system and a credibility assessment for the specific context of use. The domain packs supply evidence for such an assessment and do not replace it.
+
+% =====================================================================================
+\section{Conclusion}
+
+We specified a Rust port of \olb{} from a measured source inventory, with every architectural decision justified by a proposition and enforced by a test. The design keeps what the C++ implementation does best, namely the periodic-shift layout, compile-time model composition and the proven vendor platforms, and adds what it lacks: checked race freedom, an integrated kernel optimiser with an exact mode, a typed control plane with desktop, web and terminal frontends, local language-model operation through Smiley Core, a guarded interface for foundation models and domain packs for healthcare and cosmetics. Development starts with Phase~0 of the roadmap in Appendix~\ref{app:roadmap}; the first claims about performance will be made when the first gate has been measured.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+% =====================================================================================
+\appendices
+
+\section{Technical Specification}\label{app:specs}
+This appendix condenses \texttt{SPECS.md}, which is normative.
+
+\subsection{Workspace}
+Table~\ref{tab:crates} lists the crates. Code marked \texttt{unsafe} is permitted only in \crate{olb-vmem}, \crate{olb-platform-simd}, \crate{olb-platform-cuda} and \crate{olb-platform-ffi}; all other crates forbid it.
+
+\begin{table*}[t]
+\caption{Crates of the workspace}\label{tab:crates}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{@{}l l L l@{}}
+\toprule
+Layer & Crate & Responsibility & Main dependencies\\
+\midrule
+L0 & \crate{olb-core} & scalar trait, rationals, vectors, unit types, errors & --\\
+L0 & \crate{olb-descriptor} & velocity sets, exact weights, field lists, constant assertions & --\\
+L0 & \crate{olb-vmem} & doubly mapped ring buffer, rotated column & rustix\\
+L0 & \crate{olb-field}, \crate{olb-cell} & structure-of-arrays fields, sparse tiles, cell views & --\\
+L0 & \crate{olb-dynamics} & momenta, equilibria, collisions, forcing, rheology & --\\
+L1 & \crate{olb-codegen} & tracer, SSA, exact and fast optimiser, emitters, cache & egg, naga\\
+L1 & \crate{olb-platform-cpu}, \crate{-simd} & scalar reference executor; vector executor & rayon, pulp\\
+L1 & \crate{olb-platform-wgpu}, \crate{-cuda} & portable GPU; native NVIDIA & wgpu, cudarc\\
+L1 & \crate{olb-platform-ffi} & \olb{} HIP and SYCL platforms, oracle shims & generated C\\
+L1 & \crate{olb-lattice}, \crate{olb-comm} & blocks, super lattice, step graph; shared memory and MPI & rsmpi\\
+L2 & \crate{olb-geometry}, \crate{olb-boundary} & indicators, STL, masks, decomposition, load balancer; boundary operators & parry3d, stl\_io\\
+L2 & \crate{olb-couplings}, \crate{olb-particles} & thermal, multiphase, reaction; particles & --\\
+L2 & \crate{olb-functors}, \crate{olb-io}, \crate{olb-case} & field expressions; VTI, Zarr, checkpoints; typed case model & vtkio, zarrs, serde\\
+L3 & \crate{olb-bio}, \crate{olb-cosmo} & domain packs & dicom-rs, nifti-rs\\
+L4 & \crate{olb-ml}, \crate{olb-data}, \crate{olb-ad}, \crate{olb-opt} & field models and guard; datasets; differentiation; optimisation & ort, Smiley Core\\
+L5 & \crate{olb-serve}, \crate{olb-agent}, \crate{olb-cli} & control plane; agent tools; command line & axum, rmcp, clap\\
+L6 & Studio, \crate{olb-tui}, \crate{olb-viz} & desktop and web panel; terminal panel; native viewer & Tauri, Nivo, vtk.js, Ratatui, egui\\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\subsection{Numerical Contracts}
+\begin{enumerate}
+\item Collide, then propagate; one overlap exchange after collision.
+\item Lattice tables identical to the upstream definitions.
+\item Stored population $f_i-t_i$; density $1+\sum_i$ stored.
+\item Reductions accumulate in binary64; deterministic mode uses the fixed tree.
+\item Scalar CPU in binary64 without contraction is bitwise reproducible and bitwise comparable with the oracle.
+\item Unit conversion formulas identical to the upstream converter.
+\end{enumerate}
+
+\subsection{Scope Tiers}
+\begin{itemize}
+\item \textbf{Tier 0, skeleton:} D2Q9, D3Q19; BGK, two-relaxation-time, Smagorinsky; Guo forcing; bounce-back, periodic, velocity and pressure boundaries; indicators; multi-block in shared memory; image-data output; Poiseuille, cavity, cylinder and Taylor--Green cases.
+\item \textbf{Tier 1, production core:} STL and mask voxelisation, load balancer, MPI, SIMD, wgpu; multiple-relaxation-time and regularised collisions; Carreau--Yasuda, Casson, power law, porous media; D3Q27 and advection--diffusion lattices; aorta, aneurysm, nozzle, venturi and step cases; control plane and frontends.
+\item \textbf{Tier 2, breadth:} native CUDA; multiphase, free surface, particles, fluid--structure interaction, refinement, differentiation, uncertainty quantification; complete domain packs; field models with guard.
+\item \textbf{Tier 3, scale:} HIP and SYCL through the C++ boundary; multi-node scaling; remaining examples.
+\item \textbf{Tier 4, research:} StableHLO emitter; Smiley field plane; compiler-level Rust for CUDA.
+\item \textbf{Non-goals:} legacy post-processors and particle framework; checkpoints identical to \olb{}; re-implementation of MPI or vendor runtimes.
+\end{itemize}
+
+\subsection{Selected Components}
+Table~\ref{tab:components} lists the principal external components with the versions observed on 20~December~2026.
+
+\begin{table}[!t]
+\caption{Selected components}\label{tab:components}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}l l L@{}}
+\toprule
+Component & Version & Role\\
+\midrule
+rayon / pulp & 1.12 / 0.22 & threads / SIMD dispatch\\
+wgpu / cudarc & 31.0 / 0.19 & portable GPU / CUDA host\\
+rsmpi & 0.8 & MPI\\
+egg & 0.11 & rewriting optimiser\\
+parry3d / stl\_io & 0.31 / 0.11 & mesh queries / STL\\
+vtkio / zarrs & 0.6 / 0.23 & field output\\
+ort & 2.0-rc & model inference\\
+rmcp / axum & 3.16 / 0.8 & agent protocol / server\\
+Tauri / React & 2.13 / 19 & panel shell / interface\\
+Nivo / vtk.js & 0.99 / 38.2 & charts / 3-D\\
+Ratatui / egui & 0.30 / 0.38 & terminal / native\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Proposed Field Plane for Smiley Core}\label{app:smiley}
+The extension adds a second session type next to the language session. It is a proposal to the Smiley project, not an existing feature.
+\begin{itemize}
+\item \textbf{Session.} \texttt{FieldSession::open(weights, spec)} loads safetensors weights and a model specification (input and output fields with units, grid shape, patch size, precision, licence, content hash).
+\item \textbf{Call.} \texttt{predict(input, output)} maps a batch of fields with shape $[b,c,n_1,\dots,n_d]$ to a batch of the declared output shape and returns timing and bytes-moved telemetry, as the language session does per token.
+\item \textbf{Transport.} In process by reference; across processes through a shared-memory segment named in a request to \texttt{/v1/fields/predict}, so that no field is serialised.
+\item \textbf{Kernels.} Dense and attention kernels are shared with the language path; convolution and patch embedding are added.
+\item \textbf{Contract.} The engine returns raw predictions. Admission to a lattice is the responsibility of \crate{olb-ml} (Prop.~\ref{prop:guard}).
+\item \textbf{Acceptance.} Output identical to the reference implementation of the model on a fixed input within a stated tolerance, and latency no worse than ONNX Runtime on the same CPU.
+\end{itemize}
+
+\section{Development Roadmap}\label{app:roadmap}
+Fig.~\ref{fig:roadmap} shows the phases; Table~\ref{tab:gates} gives the exit gates. Durations are estimates. A failed gate triggers its stated alternative and not an extension of the phase.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[x=1.5mm,y=5.2mm]
+\foreach \w in {0,10,...,90} {\draw[olbgrey!40,line width=0.3pt] (\w,0.3) -- (\w,-8.6); \node[font=\scriptsize,text=olbgrey] at (\w,0.7) {\w};}
+\node[font=\scriptsize,text=olbgrey,anchor=west] at (91.5,0.7) {week};
+\newcommand{\phase}[6]{% row, start, end, label, style, gate
+  \node[#5,anchor=west,minimum width={(#3-#2)*1.5mm},minimum height=4mm,inner sep=0pt] at (#2,-#1) {};
+  \node[font=\scriptsize,anchor=east] at (-0.8,-#1) {#4};
+  \node[font=\scriptsize\bfseries,text=olbrust,anchor=west] at (#3+0.5,-#1) {#6};}
+\phase{1}{0}{4}{0 Foundations}{cbox}{G0}
+\phase{2}{4}{12}{1 Skeleton}{rustbox}{G1}
+\phase{3}{12}{20}{2 Kernels, SIMD, multi-block}{rustbox}{G2}
+\phase{4}{20}{30}{3 Portable GPU, control plane}{aibox}{G3}
+\phase{5}{30}{42}{4 Production core, packs}{hot}{G4}
+\phase{6}{42}{56}{5 Native GPU, intelligence}{aibox}{G5}
+\phase{7}{56}{76}{6 Physics breadth}{rustbox}{G6}
+\phase{8}{76}{90}{7 Scale (HIP, SYCL, MPI)}{cbox}{G7}
+\end{tikzpicture}
+\caption{Roadmap in weeks from project start. Phase~8 (research items) is open-ended and not shown.}\label{fig:roadmap}
+\end{figure*}
+
+\begin{table*}[t]
+\caption{Phases and exit gates}\label{tab:gates}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{@{}l L L L@{}}
+\toprule
+Gate & Scope of the phase & Exit criterion & Alternative on failure\\
+\midrule
+G0 & workspace, oracle build, record--replay, lock-step, core and descriptor crates & lattice tables identical to the oracle; proofs pass in CI; oracle runs tier-0 cases & --\\
+G1 & fields, cells, tier-0 models, scalar executor, boundaries, output, case model & Poiseuille, Taylor--Green and cavity cases pass; T1 bitwise for tier-0 models & restore upstream operation order\\
+G2 & code generator, SIMD, ring buffer, multi-block, geometry, load balancer & $\ge0.95\times$ \olb{} SIMD on the cavity benchmark; cylinder and step cases pass & hand-written kernels for the failing model\\
+G3 & wgpu backend, control plane, Studio, terminal panel, agent tools & $\ge0.8\times$ \olb{} CUDA in binary32 on the same device; agent sets up three cases; $256^3$ view at 30 frames/s & pull native CUDA forward; C++ kernels through the boundary\\
+G4 & MPI, tier-1 models, masks, first domain cases, Zarr, native viewer & aorta, aneurysm, rheology and droplet cases pass; scaling efficiency within 5\,\% of \olb{} & keep C++ communicator through the boundary\\
+G5 & native CUDA, differentiation, field models with guard, datasets, Smiley language plane & $\ge0.95\times$ \olb{} CUDA; gradient and dataset tests pass; agent recovery and policy tests pass & retain ONNX Runtime as the only field backend\\
+G6 & multiphase, free surface, particles, FSI, refinement, uncertainty quantification & remaining domain and correctness cases pass & defer individual models to tier 3\\
+G7 & HIP and SYCL through the boundary, multi-node scaling & scaling within 5\,\% of \olb{} on available systems & report measured gap\\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\end{document}

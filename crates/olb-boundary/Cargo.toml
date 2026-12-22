@@ -1,0 +1,24 @@
+[package]
+name = "olb-boundary"
+description = "Velocity, pressure and bounce-back boundary conditions"
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+olb-core = { path = "../olb-core" }
+olb-descriptor = { path = "../olb-descriptor" }
+olb-cell = { path = "../olb-cell" }
+olb-dynamics = { path = "../olb-dynamics" }
+olb-lattice = { path = "../olb-lattice" }
+olb-geometry = { path = "../olb-geometry" }
+thiserror.workspace = true
+
+[dev-dependencies]
+olb-testkit = { path = "../olb-testkit" }

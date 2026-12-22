@@ -1,0 +1,18 @@
+[package]
+name = "olb-descriptor"
+description = "Lattice velocity sets and weights as exact compile-time tables"
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+olb-core = { path = "../olb-core" }
+
+[dev-dependencies]
+olb-testkit = { path = "../olb-testkit" }

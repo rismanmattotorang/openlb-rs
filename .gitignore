@@ -1,0 +1,8 @@
+/target/
+/vendors/
+/tectonic
+.DS_Store
+/tmp/
+/runs/
+*.log
+.claude/settings.local.json

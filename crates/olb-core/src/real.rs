@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The scalar traits.
+
+use std::fmt::Debug;
+use std::ops::{Add, Div, Mul, Neg, Sub};
+
+/// Scalar of a traceable kernel.
+///
+/// The trait deliberately offers no ordering that yields `bool`: a kernel cannot branch
+/// on data, it can only [`select`](Real::select). This is what makes tracing sound
+/// (SPECS.md, decision D11).
+pub trait Real:
+    Copy
+    + Debug
+    + Add<Output = Self>
+    + Sub<Output = Self>
+    + Mul<Output = Self>
+    + Div<Output = Self>
+    + Neg<Output = Self>
+    + Send
+    + Sync
+    + 'static
+{
+    /// Result of an elementwise comparison.
+    type Mask: Copy;
+
+    /// The value nearest to `num / den`. Exact for [`crate::Rational`].
+    fn from_ratio(num: i64, den: i64) -> Self;
+    /// `self < other`, elementwise.
+    fn lt(self, other: Self) -> Self::Mask;
+    /// `a` where the mask holds, `b` elsewhere. Both sides are evaluated.
+    fn select(mask: Self::Mask, a: Self, b: Self) -> Self;
+
+    /// The integer `v`.
+    #[inline(always)]
+    fn int(v: i64) -> Self {
+        Self::from_ratio(v, 1)
+    }
+    /// Zero.
+    #[inline(always)]
+    fn zero() -> Self {
+        Self::int(0)
+    }
+    /// One.
+    #[inline(always)]
+    fn one() -> Self {
+        Self::int(1)
+    }
+}
+
+/// Scalars with a square root. [`crate::Rational`] is not one of them.
+pub trait Sqrt: Real {
+    /// Correctly rounded square root.
+    fn sqrt(self) -> Self;
+}
+
+/// Floating-point scalars that a lattice can store.
+pub trait Float: Sqrt + PartialOrd + Default {
+    /// `"f32"` or `"f64"`.
+    const NAME: &'static str;
+    /// VTK type name.
+    const VTK: &'static str;
+    /// Size in bytes.
+    const BYTES: usize;
+    /// Nearest representable value.
+    fn from_f64(v: f64) -> Self;
+    /// Lossless widening.
+    fn to_f64(self) -> f64;
+    /// Append the little-endian bytes.
+    fn write_le(self, out: &mut Vec<u8>);
+    /// Read from little-endian bytes; `None` if `b` has the wrong length.
+    fn read_le(b: &[u8]) -> Option<Self>;
+}
+
+macro_rules! float {
+    ($t:ident, $vtk:literal) => {
+        impl Real for $t {
+            type Mask = bool;
+            #[inline(always)]
+            fn from_ratio(num: i64, den: i64) -> Self {
+                num as $t / den as $t
+            }
+            #[inline(always)]
+            fn lt(self, other: Self) -> bool {
+                self < other
+            }
+            #[inline(always)]
+            fn select(mask: bool, a: Self, b: Self) -> Self {
+                if mask { a } else { b }
+            }
+        }
+        impl Sqrt for $t {
+            #[inline(always)]
+            fn sqrt(self) -> Self {
+                $t::sqrt(self)
+            }
+        }
+        impl Float for $t {
+            const NAME: &'static str = stringify!($t);
+            const VTK: &'static str = $vtk;
+            const BYTES: usize = size_of::<$t>();
+            #[inline(always)]
+            fn from_f64(v: f64) -> Self {
+                v as $t
+            }
+            #[inline(always)]
+            fn to_f64(self) -> f64 {
+                f64::from(self)
+            }
+            fn write_le(self, out: &mut Vec<u8>) {
+                out.extend_from_slice(&self.to_le_bytes());
+            }
+            fn read_le(b: &[u8]) -> Option<Self> {
+                b.try_into().ok().map($t::from_le_bytes)
+            }
+        }
+    };
+}
+float!(f32, "Float32");
+float!(f64, "Float64");

@@ -1,0 +1,78 @@
+# CLAUDE.md — openlb-rs
+
+openlb-rs is a Rust port of the OpenLB lattice Boltzmann framework, maintained by the Gaussian R&D Team. `SPECS.md` is the contract. `paper/openlb-rs.pdf` explains why each decision was taken and proves the propositions behind it. Read the relevant section of `SPECS.md` before changing a crate.
+
+## Repository map
+
+| Path | Content | Rule |
+|---|---|---|
+| `SPECS.md` | technical specification v1.1 | change it in the same commit as any behaviour it describes |
+| `crates/olb-*` | the workspace (layers L0–L5, `SPECS.md` §4) | a crate depends only on its own layer or below |
+| `xtask/`, `oracle/` | automation; C++ programs that record golden data from OpenLB | recorders use unmodified OpenLB |
+| `docs/` | agent strategy, benchmarks | every number names its command |
+| `apps/studio` | (Phase 3) Tauri 2 + React + Nivo + vtk.js | talks to `olb-serve` only; holds no simulation state |
+| `cases/` | ported examples and domain cases | one case per upstream example, same name |
+| `proofs/` | machine checks of the design propositions | must pass in CI |
+| `paper/` | LaTeX report | build with `tectonic` |
+| `vendors/` | read-only reference clones | never edit, never add as a build dependency, never commit |
+
+`vendors/openlb` is pinned at commit `11b5b76e` (version `1.9r0`). It is the numerical oracle.
+
+## Commands
+
+```bash
+cargo xtask gate --quick         # format, layers, clippy, all tests: run before every commit
+cargo xtask gate                 # plus physics tests, proofs and oracle comparison (needs vendors/openlb and GCC)
+cargo xtask oracle record <f>    # record golden data for units that contain <f>
+cargo xtask oracle verify        # record again and compare with tests/golden
+cargo xtask bench P1             # A/B benchmark against OpenLB
+cargo run --release --bin olb -- run cases/cavity2d.toml
+cd paper && tectonic openlb-rs.tex
+```
+
+## Non-negotiable rules
+
+1. **Oracle before code.** Do not implement a model, boundary or operator until its golden data from OpenLB exists under `tests/golden/`. Write the replay test first.
+2. **Bitwise where promised.** Scalar CPU, f64, exact optimiser mode must match OpenLB SISD bitwise (tolerance class T1). If an operation order was changed and the test fails, restore the upstream order; do not loosen the tolerance.
+3. **Populations are stored as `f_i − t_i`.** Density is `1 + Σ stored`. Every formula taken from the literature must be converted to this convention.
+4. **No data-dependent branches in traceable kernels.** Use `Real::lt` and `Real::select`. A kernel that cannot be traced does not belong in `olb-dynamics`.
+5. **`unsafe` only in** `olb-vmem`, `olb-platform-simd`, `olb-platform-cuda`, `olb-platform-ffi`. Every block carries a `// SAFETY:` comment that names the invariant. All other crates start with `#![forbid(unsafe_code)]`.
+6. **Stable Rust only.** No `generic_const_exprs`, `portable_simd`, `autodiff`, `gpu_offload`.
+7. **Lattice constants are exact.** Weights are rational pairs; never type a decimal weight.
+8. **Units are types.** A bare `f64` must not cross a public API as a physical quantity.
+9. **Port behaviour, not syntax.** Do not translate C++ files line by line and do not translate anything under `src/cse/`; those files are generated upstream and are regenerated here by `olb-codegen`.
+10. **Do not read FluidX3D source into this project.** Its licence is incompatible. waLBerla and TCLB are GPL-3.0 and may be read; Palabos is AGPL and may not be copied.
+11. **Dependencies.** Adding a crate requires a row in `SPECS.md` §10 with version, licence and role. Check that it exists on crates.io before using it.
+12. **No performance claim without a measurement** made by `xtask bench` on named hardware, next to the OpenLB number from the same machine.
+
+## How to port one unit
+
+The skill `/port-unit` and the roles in `.claude/agents/` follow these steps; `docs/agents.md` explains the strategy.
+
+1. Identify the instantiation, for example `BGKdynamics × D3Q19 × f64`, and the upstream files it reaches.
+2. Add it to a recorder in `oracle/` and record (`cargo xtask oracle record <filter>`).
+3. Write the replay test and one property test (conservation, symmetry or orientation table).
+4. Implement against the traits in `olb-cell` and `olb-dynamics`.
+5. Run the replay test, then the lock-step comparison on a small lattice, then the cross-backend comparison.
+6. Benchmark against the oracle if the unit is on a hot path.
+7. Add `// Upstream: src/…/file.h @ 11b5b76e` to the item's doc comment and keep the upstream copyright notice in the file header.
+
+## Conventions
+
+- Licence header: GPL-3.0-or-later, with the upstream OpenLB copyright lines preserved for ported code.
+- Errors: `thiserror` types; libraries never call `process::exit` or panic on user input.
+- Naming follows OpenLB where a concept is identical (`SuperLattice`, `BlockLattice`, `CuboidDecomposition`, material numbers) so that upstream documentation remains usable.
+- Golden data is committed, so ordinary tests do not need OpenLB. Slow physics tests are marked `#[ignore = "physics"]` and run in the full gate.
+- Commit messages state what was verified and how (test name, tolerance class).
+
+## Current state
+
+Phases 0 and 1 are implemented. Next is Phase 2; its work packets are in `SPECS.md` §13.4. Before touching the time step or a boundary, read the findings in `SPECS.md` §3.1, above all F3 to F8 (exchange, operator order, initial state) and F11 (upstream's forced TRT is wrong; `Guo<Trt>` reproduces it, `ForcedTrt` is correct).
+
+- `Order::Upstream` exists for bitwise comparison with OpenLB. Everything else uses `Order::Deterministic`.
+- Do not make `SuperLattice` generic over the collision model again: compile time grows with every model (F14).
+
+## Related systems
+
+- **Smiley** (`vendors/smiley`): the local language-model runtime (Smiley Core) with an OpenAI-compatible server on `127.0.0.1:8787`. openlb-rs uses it for agents. It does not run fluid field models yet; see `SPECS.md` §7.1.
+- **OpenLB documentation**: `vendors/openlb/doc/content/*.qmd` (user guide) and one `.qmd` per example.
