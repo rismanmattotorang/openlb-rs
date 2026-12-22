@@ -357,7 +357,15 @@ rnd = random.Random(9)
 vals = [rnd.uniform(-1, 1) * 10 ** rnd.randint(-8, 8) for _ in range(4096)]
 ref = tree_sum(vals)
 ok = all(tree_sum_partitioned(vals, k) == ref for k in (1, 2, 4, 8, 16, 64))
-naive = {sum(sum(vals[a:a + 4096 // k]) for a in range(0, 4096, 4096 // k)) for k in (1, 2, 4, 8, 16, 64)}
+def plain_sum(vals):
+    """Left to right. The built-in sum() compensates rounding errors since Python 3.12."""
+    s = 0.0
+    for v in vals:
+        s += v
+    return s
+
+
+naive = {plain_sum(plain_sum(vals[a:a + 4096 // k]) for a in range(0, 4096, 4096 // k)) for k in (1, 2, 4, 8, 16, 64)}
 record("P11", "fixed-shape reduction tree is independent of the rank count; naive rank sums are not",
        ok and len(naive) > 1, f"naive summation produced {len(naive)} distinct results")
 
