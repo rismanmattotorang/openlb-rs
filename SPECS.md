@@ -14,7 +14,7 @@
 
 **What changed.** Building Phases 0 to 2 against the running oracle showed where v1.0 was wrong or incomplete. The findings are listed in Section 3.1 with the section each one changed. The roadmap (Section 13) now has checkable exit criteria and work packets, and the development process is described in `docs/agents.md`.
 
-**What changed from draft v0.1.** The draft was written without access to the source. It has been checked against the clone and corrected: the module inventory is now measured (Section 1.2); the source tree paths were wrong in several places (`src/descriptor/`, not `src/dynamics/latticeDescriptors.h`; `tinyxml2`, not `tinyxml`); SYCL is a first-class platform in the tree, not a future item; sparse tile storage, FSI, UQ, structural mechanics and two refinement schemes exist upstream and were missing; the licence consequence of Apache-2.0 dependencies was missing; frontends, visualisation, the Smiley integration and the two target industries were not specified; and no decision carried a proof.
+**What changed from draft v0.1.** The draft was written without access to the source. It has been checked against the clone and corrected: the module inventory is now measured (Section 1.2); the source tree paths were wrong in several places (`src/descriptor/`, not `src/dynamics/latticeDescriptors.h`; `tinyxml2`, not `tinyxml`); SYCL is a first-class platform in the tree, not a future item; sparse tile storage, FSI, UQ, structural mechanics and two refinement schemes exist upstream and were missing; the licence consequence of Apache-2.0 dependencies was missing; frontends, visualisation, the Smiley Core integration and the two target industries were not specified; and no decision carried a proof.
 
 ---
 
@@ -351,17 +351,17 @@ Rule: a C/C++ component stays while it is faster or more complete than the Rust 
 
 ## 7. Intelligence layer
 
-### 7.1 Smiley integration (verified against `vendors/smiley`)
+### 7.1 Smiley Core integration (verified against `vendors/smiley`)
 
-Smiley Core is a CPU inference engine for language models: about 29,600 lines of Rust with one dependency (`memmap2`), GGUF and safetensors readers, AVX2 kernels, a multi-user scheduler, and an OpenAI-compatible server (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/messages`, `/v1/models`) on `127.0.0.1:8787`, inside a Tauri 2 application. Licence Apache-2.0. **It does not execute fluid-dynamics field models today.** The integration is therefore specified in three planes:
+Smiley Core is a CPU inference engine for language models: about 29,600 lines of Rust with one dependency (`memmap2`), GGUF and safetensors readers, AVX2 kernels, a multi-user scheduler, and an OpenAI-compatible server (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/messages`, `/v1/models`) on `127.0.0.1:8787`. Licence Apache-2.0. **It does not execute fluid-dynamics field models today.** The integration is therefore specified in three planes:
 
 | Plane | What | Availability | Interface |
 |---|---|---|---|
-| S1 Language | Local language models plan and operate simulations through tools | Now | `olb-agent` MCP tools; Smiley's `/v1/chat/completions` with tool calls |
+| S1 Language | Local language models plan and operate simulations through tools | Now | `olb-agent` MCP tools; its `/v1/chat/completions` with tool calls |
 | S2 Field | Operator-transformer field models (tensor in, tensor out) served by Smiley Core | Requires a Smiley Core extension (`FieldSession`, endpoint `/v1/fields/predict`) | `olb-ml::backend::smiley`; shared-memory tensors, safetensors weights |
 | S3 Embedded | `smiley-core` linked as a library in the desktop shell for an offline assistant | Now (crate has one dependency) | Rust API `Session`, `SessionCfg` |
 
-Until S2 exists, `olb-ml::backend::ort` runs field models exported to ONNX behind the same trait. The S2 extension is specified in Appendix B of the paper and is a dependency on the Smiley roadmap, tracked as risk R4.
+Until S2 exists, `olb-ml::backend::ort` runs field models exported to ONNX behind the same trait. The S2 extension is specified in Appendix B of the paper and tracked as risk R4.
 
 ```rust
 pub trait FieldModel: Send {
@@ -400,7 +400,7 @@ One process owns runs. Interfaces: REST for commands, WebSocket for event stream
 | TUI | Ratatui 0.30, crossterm | cluster and SSH sessions: run list, live residual sparkline, device table, logs |
 | Native viewer | eframe/egui 0.38 + custom wgpu renderer | large local fields; shares the GPU device with the solver |
 
-Studio is served both inside the Tauri shell and by `olb-serve` to a browser, as Smiley does, so the same build works on a workstation and against a remote cluster.
+Studio is served both inside the Tauri shell and by `olb-serve` to a browser, so the same build works on a workstation and against a remote cluster.
 
 **Nivo.** Nivo is adopted for dashboards (line, bar, heat map, scatter, parallel coordinates). It has had no release since May 2025; series above 10⁴ points are decimated server-side, and Apache ECharts is the named fallback if Nivo becomes unmaintained.
 
@@ -522,7 +522,7 @@ Versions observed on 2026-12-20. "Vendored" means a shallow clone exists in `ven
 | 1 Production core | STL and mask voxelisation, load balancer, MPI, SIMD, wgpu; MRT, HRR, Carreau–Yasuda, Casson, power-law, porous; D3Q27, D2Q5, D3Q7; advection–diffusion; `aorta3d`, `aneurysm3d`, `nozzle3d`, `venturi3d`, `bstep`; control plane, Studio, TUI; `olb-agent`; Zarr |
 | 2 Breadth | CUDA native; Shan–Chen, free energy, free surface, particles, FSI, refinement, AD and optimisation, UQ; domain packs complete; `olb-ml` with guard |
 | 3 Scale and long tail | HIP and SYCL through FFI, multi-node GPU scaling, remaining examples |
-| 4 Research | StableHLO emitter, `cuda-oxide`, Smiley field plane |
+| 4 Research | StableHLO emitter, `cuda-oxide`, Smiley Core field plane |
 | Non-goals | legacy post-processors and legacy particle framework; bit-identical checkpoints with OpenLB; re-implementing MPI or vendor runtimes |
 
 ### 11.3 Oracle infrastructure
@@ -604,10 +604,10 @@ Phases are ordered by dependency and closed by gates, not by dates. The week est
 | 2 Kernels | `olb-codegen` (exact, then fast), SIMD, `olb-vmem`, load balancer; Bouzidi walls and force evaluation | **G2**, below | **implemented** |
 | 3 Portable GPU and control plane | wgpu backend, `olb-serve`, `olb-agent`, Studio, TUI | **G3** ≥ 0.8× OpenLB CUDA f32 on the same NVIDIA device through wgpu, or the measured gap is documented and native CUDA is pulled forward; A1, V1 pass | next |
 | 4 Production core | MPI, Tier 1 models, STL and masks, first `olb-bio` and `olb-cosmo` cases, Zarr, `olb-viz` | **G4** H1–H4, B1–B3 pass; P2 efficiency within 5 % of OpenLB | |
-| 5 Native GPU and intelligence | CUDA native, `olb-ad`, `olb-ml` with guard, `olb-data`, Smiley language plane | **G5** ≥ 0.95× OpenLB CUDA; M1–M4, A2–A5 pass | |
+| 5 Native GPU and intelligence | CUDA native, `olb-ad`, `olb-ml` with guard, `olb-data`, Smiley Core language plane | **G5** ≥ 0.95× OpenLB CUDA; M1–M4, A2–A5 pass | |
 | 6 Breadth | multiphase, free surface, particles, FSI, refinement, UQ, optimisation; packs complete | **G6** remaining H, B, C cases pass | |
 | 7 Scale | HIP and SYCL through FFI, multi-node scaling | **G7** scaling within 5 % of OpenLB on available hardware | |
-| 8 Research | StableHLO emitter, Smiley field plane, `cuda-oxide` | per item | |
+| 8 Research | StableHLO emitter, Smiley Core field plane, `cuda-oxide` | per item | |
 
 A gate that fails triggers its pre-agreed alternative (Section 14), not a schedule slip.
 
@@ -673,7 +673,7 @@ Order: 3.1 first. Then 3.2 to 3.4 and 3.5 to 3.7 are two independent tracks.
 | R1 | wgpu compute throughput below target (bounds checks, no virtual-memory ring) | Medium | High | measured at G3; CUDA native pulled forward; FFI to OpenLB CUDA as fallback |
 | R2 | Numerical drift introduced during AI-assisted translation | Medium | Very high | T1 bitwise tests, lock-step, hold-out cases, independent review |
 | R3 | Monomorphisation compile time | High | Medium | occurred in Phase 1 (F14); solved by one virtual call per row of cells. With all kernels a release build of `olb` takes about three minutes on four busy cores |
-| R4 | Smiley field plane not available | Medium | Medium | `ort` backend behind the same trait from the start |
+| R4 | Smiley Core field plane not available | Medium | Medium | `ort` backend behind the same trait from the start |
 | R5 | No Rust path to HIP, SYCL, TPU | Certain | Medium | FFI for HIP and SYCL; TPU limited to served inference |
 | R6 | Licence: GPL-3.0-or-later decision, medical and cosmetic data confidentiality | Low | High | legal review (O1); local-only inference; policy engine |
 | R7 | Upstream changes during the port | Certain | Medium | pin `11b5b76e`; quarterly re-base of the oracle |
@@ -687,7 +687,7 @@ Order: 3.1 first. Then 3.2 to 3.4 and 3.5 to 3.7 are two independent tracks.
 | ID | Decision | Recommendation | Owner |
 |---|---|---|---|
 | O1 | Licence of openlb-rs | GPL-3.0-or-later; the repository carries this licence, the legal sign-off is still open | Legal |
-| O2 | Smiley field plane: build in Smiley Core or keep `ort` | specify now, decide at G5 on measured need | Smiley and openlb-rs leads |
+| O2 | Field plane: build in Smiley Core or keep `ort` | specify now, decide at G5 on measured need | Maintainers |
 | O3 | CUDA native before or after the control plane | after, unless G3 fails | Architect |
 | O4 | Hardware for gates G5 and G7 | reserve one NVIDIA node early; G7 is conditional on access | Management |
 | O6 | Report F11 (forced TRT) to the OpenLB developers | yes, with the rational-arithmetic proof | Maintainers |

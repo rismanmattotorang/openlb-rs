@@ -76,5 +76,5 @@ Phases 0 to 2 are implemented. Next is Phase 3; its work packets are in `SPECS.m
 
 ## Related systems
 
-- **Smiley** (`vendors/smiley`): the local language-model runtime (Smiley Core) with an OpenAI-compatible server on `127.0.0.1:8787`. openlb-rs uses it for agents. It does not run fluid field models yet; see `SPECS.md` §7.1.
+- **Smiley Core** (`vendors/smiley`): the local language-model inference engine with an OpenAI-compatible server on `127.0.0.1:8787`. openlb-rs uses it for agents. It does not run fluid field models yet; see `SPECS.md` §7.1.
 - **OpenLB documentation**: `vendors/openlb/doc/content/*.qmd` (user guide) and one `.qmd` per example.

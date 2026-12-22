@@ -653,7 +653,7 @@ TPU & served inference only; solver emitter is research & 4\\
 \section{Intelligence Layer}\label{sec:ai}
 
 \subsection{Smiley Core}
-Smiley is a desktop and browser workspace for local language models. We examined its source. Its engine, Smiley Core, is about 29{,}600 lines of Rust with a single dependency; it reads GGUF and safetensors files, implements quantised matrix kernels for CPUs, shares one batched pass among several users, and serves an interface compatible with the common chat-completion protocol on the local host. It does not execute field models today. The integration is therefore defined in three planes (Fig.~\ref{fig:smiley}).
+Smiley Core is a CPU inference engine for local language models. We examined its source: it is about 29{,}600 lines of Rust with a single dependency; it reads GGUF and safetensors files, implements quantised matrix kernels for CPUs, shares one batched pass among several users, and serves an interface compatible with the common chat-completion protocol on the local host. It does not execute field models today. The integration is therefore defined in three planes (Fig.~\ref{fig:smiley}).
 \begin{itemize}
 \item \textbf{S1, language plane (available).} A local model plans and operates simulations by calling the tools of \crate{olb-agent} through the Model Context Protocol~\cite{mcp2026spec}. No case data leaves the machine.
 \item \textbf{S2, field plane (proposed extension).} A tensor-in, tensor-out session type in Smiley Core would serve operator-transformer field models. The interface is specified in Appendix~\ref{app:smiley}. Until it exists, an ONNX Runtime backend implements the same trait.
@@ -922,7 +922,7 @@ L6 & Studio, \crate{olb-tui}, \crate{olb-viz} & desktop and web panel; terminal 
 \item \textbf{Tier 1, production core:} STL and mask voxelisation, load balancer, MPI, SIMD, wgpu; multiple-relaxation-time and regularised collisions; Carreau--Yasuda, Casson, power law, porous media; D3Q27 and advection--diffusion lattices; aorta, aneurysm, nozzle, venturi and step cases; control plane and frontends.
 \item \textbf{Tier 2, breadth:} native CUDA; multiphase, free surface, particles, fluid--structure interaction, refinement, differentiation, uncertainty quantification; complete domain packs; field models with guard.
 \item \textbf{Tier 3, scale:} HIP and SYCL through the C++ boundary; multi-node scaling; remaining examples.
-\item \textbf{Tier 4, research:} StableHLO emitter; Smiley field plane; compiler-level Rust for CUDA.
+\item \textbf{Tier 4, research:} StableHLO emitter; Smiley Core field plane; compiler-level Rust for CUDA.
 \item \textbf{Non-goals:} legacy post-processors and particle framework; checkpoints identical to \olb{}; re-implementation of MPI or vendor runtimes.
 \end{itemize}
 
@@ -952,7 +952,7 @@ Ratatui / egui & 0.30 / 0.38 & terminal / native\\
 \end{table}
 
 \section{Proposed Field Plane for Smiley Core}\label{app:smiley}
-The extension adds a second session type next to the language session. It is a proposal to the Smiley project, not an existing feature.
+The extension adds a second session type next to the language session. It is a proposal, not an existing feature.
 \begin{itemize}
 \item \textbf{Session.} \texttt{FieldSession::open(weights, spec)} loads safetensors weights and a model specification (input and output fields with units, grid shape, patch size, precision, licence, content hash).
 \item \textbf{Call.} \texttt{predict(input, output)} maps a batch of fields with shape $[b,c,n_1,\dots,n_d]$ to a batch of the declared output shape and returns timing and bytes-moved telemetry, as the language session does per token.
@@ -998,7 +998,7 @@ G1 & fields, cells, tier-0 models, scalar executor, boundaries, output, case mod
 G2 & code generator, SIMD, ring buffer, multi-block, geometry, load balancer & $\ge0.95\times$ \olb{} SIMD on the cavity benchmark; cylinder and step cases pass & hand-written kernels for the failing model\\
 G3 & wgpu backend, control plane, Studio, terminal panel, agent tools & $\ge0.8\times$ \olb{} CUDA in binary32 on the same device; agent sets up three cases; $256^3$ view at 30 frames/s & pull native CUDA forward; C++ kernels through the boundary\\
 G4 & MPI, tier-1 models, masks, first domain cases, Zarr, native viewer & aorta, aneurysm, rheology and droplet cases pass; scaling efficiency within 5\,\% of \olb{} & keep C++ communicator through the boundary\\
-G5 & native CUDA, differentiation, field models with guard, datasets, Smiley language plane & $\ge0.95\times$ \olb{} CUDA; gradient and dataset tests pass; agent recovery and policy tests pass & retain ONNX Runtime as the only field backend\\
+G5 & native CUDA, differentiation, field models with guard, datasets, Smiley Core language plane & $\ge0.95\times$ \olb{} CUDA; gradient and dataset tests pass; agent recovery and policy tests pass & retain ONNX Runtime as the only field backend\\
 G6 & multiphase, free surface, particles, FSI, refinement, uncertainty quantification & remaining domain and correctness cases pass & defer individual models to tier 3\\
 G7 & HIP and SYCL through the boundary, multi-node scaling & scaling within 5\,\% of \olb{} on available systems & report measured gap\\
 \bottomrule
