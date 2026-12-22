@@ -183,7 +183,8 @@ mod tests {
             .map(|k| (grid(k % 15), grid(k / 15)))
             .map(|(x, y)| (vec![x, y], vec![f(x, y)]))
             .collect();
-        let error = net.train(&pairs, 1000).unwrap();
+        // tanh differs in its last bits between systems, and with it the path of the search
+        let error = net.train(&pairs, 4000).unwrap();
         println!("mean square error {error:.1e}");
         assert!(error < 1e-5);
         assert!((net.run(&[0.31, -0.42])[0] - f(0.31, -0.42)).abs() < 0.02);
