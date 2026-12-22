@@ -105,6 +105,24 @@ const PROGRAMS: &[Program] = &[
         defines: &["-DORACLE_DESCRIPTOR=D3Q27", "-DORACLE_NAME=\"d3q27\""],
     },
     Program {
+        name: "rheology",
+        source: "rheology.cpp",
+        opt: &["-O1"],
+        defines: &[],
+    },
+    Program {
+        name: "thermal2",
+        source: "thermal.cpp",
+        opt: &["-O1"],
+        defines: &["-DORACLE_DIM=2"],
+    },
+    Program {
+        name: "thermal3",
+        source: "thermal.cpp",
+        opt: &["-O1"],
+        defines: &["-DORACLE_DIM=3"],
+    },
+    Program {
         name: "bench_p1",
         source: "bench_p1.cpp",
         opt: &["-O3", "-march=native"],
