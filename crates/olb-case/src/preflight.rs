@@ -19,10 +19,10 @@ pub(crate) const WALL: u16 = 2;
 pub(crate) const FIRST_OPENING: u16 = 3;
 
 /// Largest admissible lattice velocity. The compressibility error grows with its square.
-const MAX_LATTICE_VELOCITY: f64 = 0.3;
+pub(crate) const MAX_LATTICE_VELOCITY: f64 = 0.3;
 
 /// Largest admissible deviation of a prescribed lattice density from 1.
-const MAX_DENSITY_CHANGE: f64 = 0.2;
+pub(crate) const MAX_DENSITY_CHANGE: f64 = 0.2;
 
 /// Result of a successful check.
 #[derive(Clone, Debug)]

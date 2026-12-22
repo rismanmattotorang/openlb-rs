@@ -9,6 +9,7 @@
 //! orientation of a boundary, never on cell data.
 #![forbid(unsafe_code)]
 
+pub mod admissible;
 pub mod advection_diffusion;
 pub mod collision;
 pub mod equilibrium;
@@ -16,6 +17,7 @@ pub mod fast;
 pub mod momenta;
 pub mod rheology;
 
+pub use admissible::{Admitted, admit};
 pub use advection_diffusion::Transport;
 pub use collision::{
     Bgk, Collision, ConstRhoBgk, ForcedTrt, Guo, Rlb, SmagorinskyBgk, Trt, bounce_back,

@@ -10,7 +10,7 @@ the established open-source C++ framework.
 [![ci](https://github.com/rismanmattotorang/openlb-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/rismanmattotorang/openlb-rs/actions/workflows/ci.yml)
 ![licence](https://img.shields.io/badge/licence-GPL--3.0--or--later-blue)
 ![rust](https://img.shields.io/badge/rust-stable%201.100-orange)
-![phase](https://img.shields.io/badge/phase-4%20of%208%20built-2ea44f)
+![phase](https://img.shields.io/badge/phase-5%20of%208%20built-2ea44f)
 
 [Quick start](#quick-start) · [Evidence](#evidence) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Specification](SPECS.md) · [Paper](paper/openlb-rs.pdf)
 
@@ -37,8 +37,8 @@ AI makes this urgent. Agents can now write numerical code and run simulations by
 | **Verifiable** | 44 complete flow set-ups in 2-D and 3-D match OpenLB bitwise, step by step, down to the force on a curved body. |
 | **Fast** | 1.03 to 1.29 times the speed of OpenLB's own SIMD build on one CPU core at 64³ and 128³ cells, measured side by side ([how](docs/benchmarks.md)). |
 | **Reproducible** | Change the number of threads or blocks, or stop and resume: the result has the same bits. |
-| **Safe** | `unsafe` code lives in two small crates of 24, every block with its reason. Kernels cannot branch on data. Physical units are types. |
-| **Ready for agents** | An agent can plan, check, run and judge a simulation through ten tools, within a budget and with a log of every call. For changes to the code, one command, `cargo xtask gate`, decides whether they are correct. |
+| **Safe** | `unsafe` code lives in two small crates of 28, every block with its reason. Kernels cannot branch on data. Physical units are types. |
+| **Ready for agents** | An agent can plan, check, run and judge a simulation through eleven tools, within a budget and with a log of every call. For changes to the code, one command, `cargo xtask gate`, decides whether they are correct. |
 
 This method has already paid off. It found three mistakes in OpenLB: its TRT collision with body force makes a standard channel flow 18 % too slow, its TRT collision for heat diffuses at the wrong rate, and its walls of fixed temperature are wrong at some 3-D edges. openlb-rs ships corrected operators and keeps the originals for comparison ([findings F11, F26 and F27](SPECS.md#31-findings-from-the-implementation)).
 
@@ -116,6 +116,20 @@ Open <http://127.0.0.1:8800>: write or choose a case, check it, run it, watch th
     "args": ["mcp", "--cases", "/path/to/openlb-rs/cases", "--data", "/path/to/runs"] } } }
 ```
 
+### Learning from simulations, safely
+
+```bash
+./target/release/olb dataset cases/datasets/cavity.toml -o cavities   # ten small cavities, with checksums
+./target/release/olb train cavities -o cavity.safetensors             # learn, then let the solver judge
+./target/release/olb run cases/datasets/cavity_small.toml --start cavity.safetensors
+```
+
+A prediction never replaces the solver. It is made admissible, tried for 200 steps, and dropped if it does harm; then the run goes on to the same steady flow as from rest. In this example the solver needs 2880 instead of 5120 steps.
+
+`olb ask "…"` gives a task to a language model on your own machine, for example on Smiley Core. It works with the same tools, budget and log as any other agent.
+
+As libraries, `olb-ad` gives gradients of a simulation and `olb-opt` uses them to find a force or a viscosity from a measured flow.
+
 ## Evidence
 
 Every line below comes from a command you can run.
@@ -138,9 +152,14 @@ Every line below comes from a command you can run.
 | Lag time of a membrane | second order; 0.15 % from the exact value on 32 cells | `cargo test -p olb-cosmo` |
 | Processes do not matter | bitwise, on 1 to 4 processes | threads: `olb-couplings`; MPI: CI job `mpi` |
 | Speed on one core | 1.03 to 1.29 times OpenLB SIMD | `cargo xtask bench P1 0 64 128` |
+| Speed on several processes | 1.08 to 1.12 times OpenLB SIMD on two, 0.78 to 0.87 times on four that share two cores | `cargo xtask bench P2 64`, [table](docs/benchmarks.md) |
 | Threads, blocks and restart do not matter | bitwise | `cargo test -p olb-case` |
 | A run through the server equals a direct one | bitwise | `cargo test -p olb-serve` |
 | An agent sets up, runs and judges a channel flow; what it may not do is refused | scripted agent; not yet tried with a language model | `cargo test -p olb-agent` |
+| Gradients of a simulation | forward, backward and finite differences agree, 3 collision models | `cargo test -p olb-ad` |
+| Data sets and runs can be made again | bitwise, compared by SHA-256 | `cargo test -p olb-data -p olb-agent` |
+| A flow model predicts a cavity that it has not seen | 0.02 % off; the solver then needs 1680 instead of 2700 steps | `cargo test --release -p olb-ml` |
+| A nonsensical prediction or a broken network does no harm | the run from rest, bitwise; the classical model in every cell | same |
 | Design propositions | 13 of 13 checks pass | `cargo xtask proofs` |
 
 **What the bitwise match covers.** It is measured with OpenLB's own order of boundary operations, which depends on the C++ compiler. Cases run with an order that does not depend on the number of blocks. It equals OpenLB bitwise in simple geometries and can differ slightly where 3-D edges or pressure openings interact.
@@ -149,7 +168,7 @@ Every line below comes from a command you can run.
 
 <p align="center"><sub>Lid-driven cavity at Re = 100, <code>olb run cases/cavity2d.toml</code>. Points: Ghia, Ghia and Shin (1982).</sub></p>
 
-**What we do not claim.** The speed was compared on one processor, one core and one collision model, with the fast kernels, which round differently from OpenLB. The exact kernels, which are the default and carry the bitwise guarantee, reached 0.98 to 1.17 times OpenLB SIMD. There is no GPU support yet. MPI works in the library; `olb run` uses one process. On voxelised curved walls the wall shear stress is right on average and up to a third off at single points. Results are for research use, not for clinical decisions.
+**What we do not claim.** The learned models are small and were tested on two-dimensional cavities. The learned turbulence closure copies a classical one, to show the guard, and is 40 times slower. No real language model has driven openlb-rs yet; the tests use scripts. The speed was compared on one processor, one core and one collision model, with the fast kernels, which round differently from OpenLB. The exact kernels, which are the default and carry the bitwise guarantee, reached 0.98 to 1.17 times OpenLB SIMD. There is no GPU support yet. MPI works in the library, but the exchange between processes costs more than OpenLB's; `olb run` uses one process. On voxelised curved walls the wall shear stress is right on average and up to a third off at single points. Results are for research use, not for clinical decisions.
 
 ## How it works
 
@@ -190,8 +209,8 @@ The full gate and the benchmark need OpenLB and GCC; [here is how to fetch it](t
 | 2 Kernels | code generation, SIMD, curved walls, lift and drag | built |
 | 3 Control plane | server, agent interface, Studio, terminal view, GPU shader generation | built |
 | 4 Production core | blood and cream rheology, heat and diffusion, medical geometry, MPI | built |
-| **5 Intelligence** | differentiable simulation, guarded AI field models, optimisation | **next** |
-| 6 Breadth | multiphase, particles, structures, refinement | planned |
+| 5 Intelligence | differentiable simulation, guarded AI field models, optimisation | built |
+| **6 Breadth** | multiphase, particles, structures, refinement | **next** |
 | 7 and 8 | large clusters, research | planned |
 | GPU track | WebGPU and CUDA backends, on their own schedule | waits for hardware |
 

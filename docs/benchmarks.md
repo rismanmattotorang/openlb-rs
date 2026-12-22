@@ -47,6 +47,21 @@ Gate G2 asks for 0.95 or more in the ratio column. The exact kernels reach 0.98 
 
 An earlier version of the same day read the end of each row first. It reached a ratio of 1.04 to 1.25 in some runs and only 0.85 to 1.05 in others, when other programs used the memory (finding F25). The tables show the corrected version. A run at 256³ was stopped, because the machine was short of memory and had begun to swap.
 
+## P2: the same box on MPI processes
+
+`cargo xtask bench P2 64`, one block and one thread per process, million cell updates per second of wall time, best of 5 x 5 runs. Machine: a runner of GitHub Actions with an AMD EPYC 9V74, of which it gets 2 cores with 2 threads each. Run [51178001863](https://github.com/rismanmattotorang/openlb-rs/actions/runs/51178001863), commit `73971fb`, 2026-12-22.
+
+| Edge | Scalar | Processes | OpenLB SIMD | openlb-rs | Ratio |
+|---|---|---|---|---|---|
+| 64 | f64 | 1 | 43.3 | 57.3 | 1.32 |
+| 64 | f64 | 2 | 84.6 | 94.6 | 1.12 |
+| 64 | f64 | 4 | 98.4 | 86.1 | 0.87 |
+| 64 | f32 | 1 | 82.4 | 102.8 | 1.25 |
+| 64 | f32 | 2 | 159.0 | 172.3 | 1.08 |
+| 64 | f32 | 4 | 194.1 | 151.7 | 0.78 |
+
+All process counts gave the same bits. Four processes share two cores here, so the last rows say nothing about scaling on real cores. They do show that openlb-rs loses more than OpenLB when it exchanges halos: the ratio falls from one process to two as well. The exchange copies single numbers and allocates its messages anew in every step. A measurement on a machine with many cores belongs to Phase 7.
+
 ## V1: planes of a large flow
 
 `cargo test --release -p olb-serve -- --ignored --nocapture`: planes of the speed in a cavity with 256³ cells, from `olb-serve` over HTTP to a client on the same machine, 60 planes in a row per axis. The time to paint them in a browser is not part of it. OpenLB has no counterpart.

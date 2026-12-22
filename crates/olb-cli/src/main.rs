@@ -3,13 +3,16 @@
 #![forbid(unsafe_code)]
 
 use clap::{Parser, Subcommand};
-use olb_agent::{Agent, Budget};
+use olb_agent::{Agent, Budget, Event, PlanError, Planner};
 use olb_case::{Case, Options, Progress, Report};
+use olb_data::{Manifest, Recipe, Split};
+use olb_ml::{FieldModel, Pod, Prediction, Tensors};
 use olb_serve::{Client, Limits, Service, Studio, http};
 use std::error::Error;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 #[derive(Parser)]
 #[command(
@@ -45,6 +48,9 @@ enum Command {
         /// Continue from a checkpoint
         #[arg(long)]
         resume: Option<PathBuf>,
+        /// Start from the prediction of a model made with `olb train`
+        #[arg(long, conflicts_with = "resume")]
+        start: Option<PathBuf>,
         /// Number of threads [default: as many cores as the grid can keep busy]
         #[arg(long, short)]
         threads: Option<NonZeroUsize>,
@@ -56,6 +62,53 @@ enum Command {
     Fit {
         /// Text file with a shear rate in 1/s and a stress in Pa per line
         curve: PathBuf,
+    },
+    /// Run the simulations of a recipe and keep their flows for training
+    Dataset {
+        /// Recipe (TOML), or the directory of a data set with --verify or --reproduce
+        recipe: PathBuf,
+        /// New directory for the data set
+        #[arg(long, short, required_unless_present_any = ["verify", "reproduce"])]
+        output: Option<PathBuf>,
+        /// Compare the files of a data set with their checksums
+        #[arg(long)]
+        verify: bool,
+        /// Run a sample of a data set again and compare all bits
+        #[arg(long, value_name = "SAMPLE", conflicts_with = "verify")]
+        reproduce: Option<usize>,
+    },
+    /// Learn a flow model from a data set and test it on the samples that were set apart
+    Train {
+        /// Directory of the data set
+        data: PathBuf,
+        /// File for the model (safetensors)
+        #[arg(long, short)]
+        output: PathBuf,
+        /// Share of the variance that the model may lose
+        #[arg(long, default_value_t = 1e-8)]
+        lost: f64,
+    },
+    /// Give a task to a language model on this machine, for example Smiley Core
+    Ask {
+        /// The task in words
+        task: String,
+        /// Port of the server of the language model
+        #[arg(long, default_value_t = olb_agent::SMILEY_PORT)]
+        model_port: u16,
+        /// Name of the model [default: that of the server]
+        #[arg(long)]
+        model: Option<String>,
+        /// Use the control server on this port instead of starting one
+        #[arg(long)]
+        port: Option<u16>,
+        /// Cell updates that the model may spend
+        #[arg(long, default_value_t = 1e11)]
+        budget: f64,
+        /// Runs that the model may start
+        #[arg(long, default_value_t = 10)]
+        runs: usize,
+        #[command(flatten)]
+        service: ServiceOptions,
     },
     /// Run cases for Studio, the terminal frontend and agents; reachable from this machine only
     Serve {
@@ -118,8 +171,13 @@ impl ServiceOptions {
     }
 }
 
-/// Answer an agent on standard input and output until it leaves.
-fn mcp(port: Option<u16>, budget: Budget, o: &ServiceOptions) -> Result<(), Box<dyn Error>> {
+/// Let an agent work with a control server, by default one of its own.
+fn with_agent<T>(
+    port: Option<u16>,
+    budget: Budget,
+    o: &ServiceOptions,
+    work: impl FnOnce(&mut Agent<std::fs::File>) -> T,
+) -> Result<T, Box<dyn Error>> {
     // the runtime must outlive the session
     let runtime = tokio::runtime::Runtime::new()?;
     let mut own = None;
@@ -151,16 +209,90 @@ fn mcp(port: Option<u16>, budget: Budget, o: &ServiceOptions) -> Result<(), Box<
         .open(&path)?;
     // standard output belongs to the protocol
     eprintln!(
-        "olb mcp: control server on port {port}, log in {}",
+        "olb: control server on port {port}, log in {}",
         path.display()
     );
     let mut agent = Agent::new(Client::new(port), budget, log);
-    let result = agent.serve(std::io::stdin().lock(), std::io::stdout().lock());
+    let result = work(&mut agent);
     // the runs of a server of its own end with the session; they can be continued later
     if let Some(service) = own {
         service.finish();
     }
-    Ok(result?)
+    Ok(result)
+}
+
+fn ask(planner: &Planner, agent: &mut Agent<std::fs::File>, task: &str) -> Result<(), PlanError> {
+    let answer = planner.work(agent, task, &mut |e| match e {
+        Event::Call { tool, .. } => eprintln!("  {tool}"),
+        Event::Refused(why) => eprintln!("  refused: {}", why.lines().next().unwrap_or_default()),
+    })?;
+    println!("{answer}");
+    Ok(())
+}
+
+fn dataset(
+    source: &Path,
+    output: Option<&Path>,
+    reproduce: Option<usize>,
+) -> Result<(), Box<dyn Error>> {
+    if let Some(k) = reproduce {
+        let scratch = std::env::temp_dir().join(format!("olb-reproduce-{}", std::process::id()));
+        let result = Manifest::open(source)?.reproduce(k, &scratch);
+        let _ = std::fs::remove_dir_all(&scratch);
+        result?;
+        println!("sample {k}: the same bits");
+        return Ok(());
+    }
+    let Some(output) = output else {
+        Manifest::open(source)?.verify(source)?;
+        println!("all files are unchanged");
+        return Ok(());
+    };
+    let plan = Recipe::from_file(source)?;
+    let n = plan.samples.len();
+    let set = plan.generate(output, &mut |k, s| {
+        let state = if s.converged { "converged" } else { "finished" };
+        println!("sample {} of {n}: {state} after {} steps", k + 1, s.steps);
+    })?;
+    println!("{}: {n} samples in {}", set.recipe.name, output.display());
+    Ok(())
+}
+
+fn train(data: &Path, output: &Path, lost: f64) -> Result<(), Box<dyn Error>> {
+    let set = Manifest::open(data)?;
+    set.verify(data)?;
+    let mut model = Pod::train(&set, data, lost)?;
+    model.to_tensors().save(output)?;
+    println!("{} shapes, written to {}", model.shapes(), output.display());
+    for (k, sample) in set.samples.iter().enumerate() {
+        if sample.split != Split::Test {
+            continue;
+        }
+        let text = set.case_text(k)?;
+        let guess = model.predict_case(&text)?;
+        // the solver judges, not the file of the data set
+        let v = olb_ml::verify(&Case::from_toml(&text)?, &guess, Options::default())?;
+        println!(
+            "sample {k}: velocity off by {:.2} %, {} instead of {} steps{}{}",
+            100.0 * v.error,
+            v.report.steps,
+            sample.steps,
+            if v.report.converged {
+                ""
+            } else {
+                " (not steady at the end: the error says little)"
+            },
+            outside(&guess)
+        );
+    }
+    Ok(())
+}
+
+fn outside(p: &Prediction) -> String {
+    if p.outside.is_empty() {
+        return String::new();
+    }
+    format!(" (outside the training: {})", p.outside.join(", "))
 }
 
 /// Ctrl+C, or the polite signal of a process manager.
@@ -258,14 +390,53 @@ fn main_or_error() -> Result<(), Box<dyn Error>> {
             println!("{}", case.check()?);
         }
         Command::Fit { curve } => fit(&curve)?,
+        Command::Dataset {
+            recipe,
+            output,
+            verify: _,
+            reproduce,
+        } => dataset(&recipe, output.as_deref(), reproduce)?,
+        Command::Train { data, output, lost } => train(&data, &output, lost)?,
+        Command::Ask {
+            task,
+            model_port,
+            model,
+            port,
+            budget,
+            runs,
+            service,
+        } => {
+            let planner = Planner {
+                model,
+                ..Planner::new(model_port)
+            };
+            let budget = Budget {
+                cell_updates: budget,
+                runs,
+            };
+            with_agent(port, budget, &service, |a| ask(&planner, a, &task))??;
+        }
         Command::Run {
             case,
             resolution,
             output,
             resume,
+            start,
             threads,
             quiet,
         } => {
+            let guess = match &start {
+                Some(model) => {
+                    // a model knows one grid, so the resolution is part of the comparison
+                    if resolution.is_some() {
+                        return Err("--start needs the resolution of the training".into());
+                    }
+                    let text = std::fs::read_to_string(&case)?;
+                    let mut model = Pod::from_tensors(&Tensors::load(model)?)?;
+                    Some(model.predict_case(&text)?)
+                }
+                None => None,
+            };
             let case = read(&case, resolution)?;
             let check = case.check()?;
             if !quiet {
@@ -280,6 +451,7 @@ fn main_or_error() -> Result<(), Box<dyn Error>> {
                 blocks: threads,
                 output,
                 resume,
+                start: guess.as_ref().map(|g| Arc::new(g.flow.clone())),
             };
             let mut progress = |p: &Progress| {
                 if !quiet {
@@ -295,6 +467,14 @@ fn main_or_error() -> Result<(), Box<dyn Error>> {
             // inside the pool, so that a single thread needs no hand-over between threads
             let report = pool.install(|| case.run(&options, &mut progress))?;
             summary(&report);
+            if let (Some(s), Some(g)) = (&report.start, &guess) {
+                let what = if s.admitted {
+                    "used"
+                } else {
+                    "refused by the trial, started from rest"
+                };
+                println!("prediction         {what}{}", outside(g));
+            }
         }
         Command::Serve {
             port,
@@ -320,14 +500,15 @@ fn main_or_error() -> Result<(), Box<dyn Error>> {
             budget,
             runs,
             service,
-        } => mcp(
+        } => with_agent(
             port,
             Budget {
                 cell_updates: budget,
                 runs,
             },
             &service,
-        )?,
+            |a| a.serve(std::io::stdin().lock(), std::io::stdout().lock()),
+        )??,
     }
     Ok(())
 }

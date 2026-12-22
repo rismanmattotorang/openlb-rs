@@ -1,0 +1,9 @@
+# Small lid-driven cavities at Reynolds numbers from 20 to 100, for `olb dataset`.
+name = "cavity"
+case = "cavity_small.toml"      # relative to this file
+samples = 10
+seed = 1
+test = 0.2                      # share that the training does not see
+
+[vary]
+"physics.viscosity" = { from = 0.01, to = 0.05, scale = "log" }

@@ -4,14 +4,16 @@
 use crate::fluid::{Scheme, Thermal};
 use crate::model::{Lattice, Method, Model, Obstacle, Optimiser, Precision, Profile, Reference};
 use crate::observe::{Frame, Listener, Observer};
-use crate::preflight::{FIRST_OPENING, FLUID, Setup, WALL};
+use crate::preflight::{
+    FIRST_OPENING, FLUID, MAX_DENSITY_CHANGE, MAX_LATTICE_VELOCITY, Setup, WALL,
+};
 use crate::{Case, CaseError, invalid};
 use olb_boundary::{Bouzidi, set_boundary, set_bulk};
 use olb_cell::Params;
 use olb_core::units::{Acceleration, Length, Pressure, Time, Velocity};
 use olb_core::{Float, UnitConverter};
 use olb_descriptor::{D2Q9, D3Q19, D3Q27, Descriptor};
-use olb_dynamics::Bgk;
+use olb_dynamics::{Bgk, admit};
 use olb_functors::{
     Channel, ErrorNorms, GHIA_RE100, MomentumExchange, Oscillation, coefficients, poiseuille_plane,
 };
@@ -20,9 +22,11 @@ use olb_lattice::{BulkKernel, GeneralisedNewtonian, LatticeSpec, Order, SuperLat
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How to run a case. None of these settings changes the flow. After a restart, the
+/// How to run a case. None of these settings changes the flow, except that a steady run with
+/// `start` ends at another point within its residual. After a restart, the
 /// oscillation of a force is evaluated from the restart on.
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -32,6 +36,28 @@ pub struct Options {
     pub output: Option<PathBuf>,
     /// Checkpoint to continue from.
     pub resume: Option<PathBuf>,
+    /// Flow to start from instead of a fluid at rest, for example a prediction.
+    pub start: Option<Arc<Flow>>,
+}
+
+/// A flow on the grid of a case: every cell, z fastest and x slowest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flow {
+    /// Velocity in m/s.
+    pub velocity: Vec<[f64; 3]>,
+    /// Pressure in Pa.
+    pub pressure: Vec<f64>,
+}
+
+/// What became of the flow to start from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StartReport {
+    /// Did the run start from it? If not, it failed the trial, and the fluid was at rest.
+    pub admitted: bool,
+    /// Share of the cells where the state had to be changed to be admissible.
+    pub changed: f64,
+    /// Steps of a trial that failed. They are not among the steps of the run.
+    pub lost: u64,
 }
 
 impl Default for Options {
@@ -40,6 +66,7 @@ impl Default for Options {
             blocks: 1,
             output: None,
             resume: None,
+            start: None,
         }
     }
 }
@@ -95,6 +122,8 @@ pub struct Report {
     /// stable. The plug of a yield-stress fluid belongs there; flowing cells do not. `None`
     /// for a constant viscosity.
     pub viscosity_at_bound: Option<f64>,
+    /// What became of [`Options::start`].
+    pub start: Option<StartReport>,
     /// Relative error against the reference of the case.
     pub error: Option<ErrorNorms>,
     /// Force on the measured obstacle.
@@ -308,7 +337,19 @@ impl Case {
         observer: &mut dyn Observer,
     ) -> Result<Report, CaseError> {
         let s = self.setup(o.blocks)?;
-        let mut lattice = self.build::<R, D>(&s)?;
+        let begin = Instant::now();
+        let (given, begun) = match &o.start {
+            Some(flow) => {
+                let (lattice, report) = self.try_start::<R, D>(o, &s, flow)?;
+                (lattice, Some(report))
+            }
+            None => (None, None),
+        };
+        let warm = given.is_some();
+        let mut lattice = match given {
+            Some(lattice) => lattice,
+            None => self.build::<R, D>(&s)?,
+        };
         let mut heat = self.thermal::<R, D::Heat>(&s)?;
         let mut context = Context {
             fingerprint: self.fingerprint(),
@@ -349,7 +390,17 @@ impl Case {
             .converter
             .lattice_time(Time::new(self.run.interval))
             .max(1) as u64;
-        let (first, start) = (lattice.steps(), Instant::now());
+        // a trial that failed took time too; one that did not is a part of the run
+        let trial = begun.map_or(0, |b| if warm { lattice.steps() } else { b.lost });
+        let first = lattice.steps();
+        if warm && first.is_multiple_of(interval) {
+            context.interval_energy = lattice.statistics().average_energy;
+        }
+        let start = if begun.is_some() {
+            begin
+        } else {
+            Instant::now()
+        };
         let (mut residual, mut converged) = (f64::INFINITY, false);
         // the temperature at the end of the last complete interval, if that is known
         let mut warmth = heat
@@ -430,7 +481,7 @@ impl Case {
             observer.frame(self.frame(&s, &lattice, observer.frame_cells()));
         }
         let elapsed = start.elapsed();
-        let updates = lattice.statistics().cells as f64 * (lattice.steps() - first) as f64;
+        let updates = lattice.statistics().cells as f64 * (lattice.steps() - first + trial) as f64;
         let mut files = Vec::new();
         if let Some(dir) = &o.output {
             std::fs::create_dir_all(dir)?;
@@ -451,6 +502,7 @@ impl Case {
             stopped,
             residual,
             viscosity_at_bound: self.viscosity_at_bound(&s, &lattice),
+            start: begun,
             error: self.error(&s, &lattice, heat.as_ref()),
             force: measure(&lattice)
                 .map(|now| self.force(&s.converter, now, &history, first.max(last_change))),
@@ -459,6 +511,173 @@ impl Case {
             mlups: updates / elapsed.as_secs_f64().max(1e-9) / 1e6,
             files,
         })
+    }
+
+    /// Start from a given flow. It passes the projection of proposition 16 and then a trial:
+    /// some steps, after which density and velocity must still be sound. If they are, the run
+    /// goes on from there, so the steps of the trial count.
+    fn try_start<R: Float, D: Scheme<R>>(
+        &self,
+        o: &Options,
+        s: &Setup,
+        flow: &Flow,
+    ) -> Result<(Option<SuperLattice<R, D>>, StartReport), CaseError> {
+        const TRIAL: u64 = 200;
+        let cells = s.geometry.grid().cells();
+        if o.resume.is_some() || self.heat.is_some() || self.run.start_up > 0.0 {
+            return invalid("a given flow cannot be combined with a checkpoint, heat or start_up");
+        }
+        if self.run.residual.is_none() {
+            // otherwise the result would depend on the given flow
+            return invalid(
+                "a given flow needs a run that ends when it is steady: set run.residual",
+            );
+        }
+        if flow.velocity.len() != cells || flow.pressure.len() != cells {
+            return invalid(format!(
+                "the flow to start from has {} velocities and {} pressures, the grid {cells} cells",
+                flow.velocity.len(),
+                flow.pressure.len()
+            ));
+        }
+        let mut lattice = self.build::<R, D>(s)?;
+        let changed = self.set_flow(s, &mut lattice, flow);
+        let trial = TRIAL.min(self.steps(&s.converter));
+        for _ in 1..trial {
+            lattice.step();
+        }
+        lattice.step_with_statistics();
+        let t = lattice.statistics();
+        // a flow in a box keeps its mass, and no flow may get near the speed of sound
+        let sound =
+            (t.average_rho - 1.0).abs() < MAX_DENSITY_CHANGE && t.max_u < MAX_LATTICE_VELOCITY;
+        let report = StartReport {
+            admitted: sound,
+            changed,
+            lost: if sound { 0 } else { trial },
+        };
+        Ok((sound.then_some(lattice), report))
+    }
+
+    /// Fill the lattice with a flow and return the share of cells that were not admissible.
+    fn set_flow<R: Float, D: Scheme<R>>(
+        &self,
+        s: &Setup,
+        lattice: &mut SuperLattice<R, D>,
+        flow: &Flow,
+    ) -> f64 {
+        let (c, g) = (&s.converter, &s.geometry);
+        let grid = g.grid();
+        let [_, ny, nz] = grid.size();
+        let index = |r: [i32; 3]| {
+            let r = r.map(|v| v as usize);
+            (r[0] * ny + r[1]) * nz + r[2]
+        };
+        let u = |r: [i32; 3]| flow.velocity[index(r)].map(|v| c.lattice_velocity(Velocity::new(v)));
+        // half of the force acts before the velocity is read, half after it
+        let half = if self.forced() {
+            let a = self.physics.acceleration;
+            a.map(|a| 0.5 * c.lattice_acceleration(Acceleration::new(a)))
+        } else {
+            [0.0; 3]
+        };
+        // walls and openings that lie on their cells have a state of the flow
+        let open = FIRST_OPENING..FIRST_OPENING + self.opening.len() as u16;
+        let on_cells = self.domain.walls != Method::BounceBack;
+        let flows = |r: [i32; 3]| {
+            let m = g.get(r);
+            m == FLUID || open.contains(&m) || (m == WALL && on_cells)
+        };
+        let shift = |r: [i32; 3], c: [i32; 3], n: i32| -> [i32; 3] {
+            std::array::from_fn(|d| r[d] + n * c[d])
+        };
+        let depth: i32 = if D::D == 3 { 1 } else { 0 };
+        let around: Vec<[i32; 3]> = (0..27_i32)
+            .map(|k| [k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1])
+            .filter(|c| c[2].abs() <= depth && *c != [0; 3])
+            .collect();
+        // a wall has no pressure in the flow: continue that of the fluid, linearly
+        let pressure = |r: [i32; 3]| {
+            if g.get(r) == FLUID {
+                return flow.pressure[index(r)];
+            }
+            let fluid = |r| grid.wrap(r).filter(|&r| g.get(r) == FLUID);
+            let from = |c: &[i32; 3]| {
+                let near = flow.pressure[index(fluid(shift(r, *c, 1))?)];
+                let far = fluid(shift(r, *c, 2)).map_or(near, |r| flow.pressure[index(r)]);
+                Some(2.0 * near - far)
+            };
+            let all: Vec<f64> = around.iter().filter_map(from).collect();
+            all.iter().sum::<f64>() / all.len().max(1) as f64
+        };
+        let slope = |r: [i32; 3], d: usize| -> [f64; 3] {
+            let own = u(r);
+            let next = |by: i32| {
+                let mut at = r;
+                at[d] += by;
+                let at = grid.wrap(at)?;
+                // the surface of a body is half a cell away, and the fluid rests there
+                Some(if flows(at) { u(at) } else { own.map(|v| -v) })
+            };
+            match (next(-1), next(1)) {
+                (Some(a), Some(b)) => std::array::from_fn(|k| 0.5 * (b[k] - a[k])),
+                (None, None) => [0.0; 3],
+                // at the end of the grid: second order from one side
+                (a, b) => {
+                    let side = if b.is_some() { 1 } else { -1 };
+                    let near = a.or(b).unwrap_or(own);
+                    let far = next(2 * side)
+                        .unwrap_or_else(|| std::array::from_fn(|k| 2.0 * near[k] - own[k]));
+                    let by = |k: usize| 2.0 * near[k] - 1.5 * own[k] - 0.5 * far[k];
+                    std::array::from_fn(|k| f64::from(side) * by(k))
+                }
+            }
+        };
+        // the state of a cell before or after its collision
+        let state = |r: [i32; 3], collided: bool| {
+            let rho = c.density_from_pressure(Pressure::new(pressure(r)));
+            let slopes: [[f64; 3]; 3] =
+                std::array::from_fn(|d| if d < D::D { slope(r, d) } else { [0.0; 3] });
+            let (sign, kept) = if collided {
+                (1.0, 1.0 - 1.0 / c.relaxation_time())
+            } else {
+                (-1.0, 1.0)
+            };
+            // Chapman-Enskog: Π = −ρ cs² τ (∇u + ∇uᵀ)
+            let scale = -kept * rho * c.relaxation_time() / 3.0;
+            let mut stress = [0.0; 6];
+            let mut n = 0;
+            for a in 0..D::D {
+                for b in a..D::D {
+                    stress[n] = scale * (slopes[a][b] + slopes[b][a]);
+                    n += 1;
+                }
+            }
+            let own = u(r);
+            let own = std::array::from_fn(|d| own[d] + sign * half[d]);
+            admit::<R, D>(rho, own, &stress, MAX_LATTICE_VELOCITY * 3f64.sqrt())
+        };
+        let mut changed = 0usize;
+        let mut states = Vec::with_capacity(grid.cells());
+        for r in grid.iter() {
+            if flows(r) {
+                let state = state(r, false);
+                changed += usize::from(state.as_ref().is_none_or(|s| s.shortened || s.kept < 1.0));
+                states.push(state.map_or_else(|| D::pops(|_| R::zero()), |s| s.pops));
+                continue;
+            }
+            // full-way bounce-back: the cell holds what the fluid has just sent into the wall
+            states.push(D::pops(|i| {
+                let from = grid
+                    .wrap(shift(r, D::C[i].map(i32::from), -1))
+                    .filter(|&r| flows(r));
+                let sent = from.and_then(|r| state(r, true));
+                sent.map_or(R::zero(), |s| s.pops.as_ref()[i])
+            }));
+        }
+        lattice.define_populations(|r| grid.wrap(r).map_or(states[0], |r| states[index(r)]));
+        lattice.initialize();
+        changed as f64 / grid.cells() as f64
     }
 
     /// Summary of the force. The second half of its history counts as developed.

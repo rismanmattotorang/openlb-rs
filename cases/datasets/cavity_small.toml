@@ -1,0 +1,28 @@
+# Lid-driven cavity, compared with Ghia, Ghia and Shin (1982).
+# Upstream example: examples/laminar/cavity2d (which runs Re = 1000)
+name = "cavity_small"
+description = "Lid-driven cavity at Re = 100"
+lattice = "D2Q9"
+
+[physics]
+length = 1.0
+velocity = 1.0        # lid
+viscosity = 0.01
+
+[numerics]
+resolution = 32
+lattice_velocity = 0.1
+collision = "const_rho_bgk"
+
+[domain]
+size = [1.0, 1.0]
+walls = "interpolated"
+
+[[opening]]
+face = "y+"
+velocity = [1.0, 0.0, 0.0]
+
+[run]
+max_time = 60.0
+interval = 0.5
+residual = 1e-6

@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 olb-serve = { path = "../olb-serve" }
 serde_json.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

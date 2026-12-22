@@ -9,7 +9,7 @@
 mod bulk;
 mod pack;
 
-pub use bulk::{BulkKernel, BulkKernels, GeneralisedNewtonian, Model, vectorised};
+pub use bulk::{BulkKernel, BulkKernels, GeneralisedNewtonian, Model, one_by_one, vectorised};
 
 use olb_cell::Params;
 use olb_core::Float;

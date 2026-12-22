@@ -7,8 +7,10 @@
 //! session, and every call is written to a log.
 #![forbid(unsafe_code)]
 
+mod planner;
 mod tools;
 
+pub use planner::{Event, PlanError, Planner, SMILEY_PORT};
 pub use tools::Budget;
 
 use olb_serve::Client;
@@ -52,6 +54,24 @@ impl<L: Write> Agent<L> {
         Ok(())
     }
 
+    /// Use a tool and write it to the log. The inner error is the refusal, for the model.
+    pub fn call(&mut self, name: &str, arguments: &Value) -> io::Result<Result<String, String>> {
+        let result = tools::call(&self.client, &mut self.budget, name, arguments);
+        let time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |t| t.as_secs());
+        let entry = json!({
+            "time": time,
+            "tool": name,
+            "arguments": arguments,
+            "error": result.as_ref().err(),
+            "budget": self.budget.json(),
+        });
+        writeln!(self.log, "{entry}")?;
+        self.log.flush()?;
+        Ok(result.map(|v| v.to_string()))
+    }
+
     /// Answer one message. Notifications have no answer. An error means that the log could
     /// not be written; an unlogged agent must not go on.
     pub fn answer(&mut self, message: &str) -> io::Result<Option<Value>> {
@@ -82,23 +102,10 @@ impl<L: Write> Agent<L> {
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or_default();
                 let arguments = &params["arguments"];
-                let result = tools::call(&self.client, &mut self.budget, name, arguments);
-                let (text, is_error) = match &result {
-                    Ok(v) => (v.to_string(), false),
-                    Err(e) => (e.clone(), true),
+                let (text, is_error) = match self.call(name, arguments)? {
+                    Ok(text) => (text, false),
+                    Err(text) => (text, true),
                 };
-                let time = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |t| t.as_secs());
-                let entry = json!({
-                    "time": time,
-                    "tool": name,
-                    "arguments": arguments,
-                    "error": is_error.then_some(&text),
-                    "budget": self.budget.json(),
-                });
-                writeln!(self.log, "{entry}")?;
-                self.log.flush()?;
                 json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
             }
             _ => return Ok(Some(fail(id, -32601, "unknown method"))),

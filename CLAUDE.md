@@ -69,13 +69,14 @@ The skill `/port-unit` and the roles in `.claude/agents/` follow these steps; `d
 
 ## Current state
 
-Phases 0 to 4 are implemented. Next is Phase 5 (`SPECS.md` §13.1). The CPU comes first: GPU work is a separate track (§13.7) that needs hardware, and nothing in it counts as done before it has run on a device. Before touching the time step or a boundary, read the findings in `SPECS.md` §3.1, above all F3 to F8 (exchange, operator order, initial state), F20 (inlining in SIMD code) and F11 (upstream's forced TRT is wrong; `Guo<Trt>` reproduces it, `ForcedTrt` is correct).
+Phases 0 to 5 are implemented. Next is Phase 6 (`SPECS.md` §13.1). The CPU comes first: GPU work is a separate track (§13.8) that needs hardware, and nothing in it counts as done before it has run on a device. Before touching the time step or a boundary, read the findings in `SPECS.md` §3.1, above all F3 to F8 (exchange, operator order, initial state), F20 (inlining in SIMD code) and F11 (upstream's forced TRT is wrong; `Guo<Trt>` reproduces it, `ForcedTrt` is correct).
 
 - `Order::Upstream` exists for bitwise comparison with OpenLB. Everything else uses `Order::Deterministic`.
 - A new collision model needs its plain form in `collision.rs`, a fast form in `fast.rs` with the equality test in `tests/properties.rs`, and an entry in `for_each_model!` of `olb-codegen`. The kernels follow from that.
 - Changes to `olb-platform-simd`, `olb-kernels` or the time loop: run `cargo xtask bench P1` before and after.
 - The seam for a new backend or model is `BulkKernel` in `olb-platform-simd`. Upstream's mistakes in heat transport are F26 and F27; use `Transport::Trt`, and `Transport::UpstreamTrt` only for replays.
 - A case that arrives as text (`Case::from_toml`) cannot open files; only `Case::from_file` can, and only below its own directory. Keep it so: the server and agents use the first.
+- A prediction enters a run only through `Options::start` (projection, then trial); never write one into a lattice directly. Model files are safetensors and carry no code.
 - `olb-serve` owns the runs. Studio, `olb-tui` and `olb-agent` are clients of it; a new function goes into the server first. An agent tool must never accept a path or a command.
 - Do not make `SuperLattice` generic over the collision model again: compile time grows with every model (F14).
 

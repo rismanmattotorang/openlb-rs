@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 olb-case = { path = "../olb-case" }
+olb-data = { path = "../olb-data" }
 axum.workspace = true
 rayon.workspace = true
 serde.workspace = true

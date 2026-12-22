@@ -59,7 +59,9 @@ impl View {
             };
             Ok(())
         })();
-        self.message = result.err().map_or(String::new(), |e| e.to_string());
+        self.message = result
+            .err()
+            .map_or(String::new(), |e| format!("control server: {e}"));
     }
 
     fn step(&mut self, down: bool) {

@@ -108,6 +108,8 @@ struct State {
     thinning: usize,
     intervals: usize,
     report: Value,
+    /// Version of the program and checksums of the files.
+    provenance: Value,
     frame: Option<Arc<Frame>>,
 }
 
@@ -119,6 +121,8 @@ pub struct Run {
     pub name: String,
     dir: PathBuf,
     parent: Option<RunId>,
+    /// The run that this one repeats.
+    repeats: Option<RunId>,
     /// Cells per characteristic length, if it differs from the case file.
     resolution: Option<u64>,
     check: Value,
@@ -164,6 +168,8 @@ impl Run {
             "check": self.check,
             "progress": s.history.last().map(json::progress),
             "report": s.report,
+            "repeats": self.repeats,
+            "provenance": s.provenance,
         })
     }
     /// Samples of the progress over the whole run.
@@ -245,7 +251,7 @@ pub struct Service {
     data: PathBuf,
     cases: Option<PathBuf>,
     limits: Limits,
-    runs: Arc<Mutex<BTreeMap<RunId, Arc<Run>>>>,
+    runs: Arc<Runs>,
     queue: Sender<Arc<Run>>,
     events: broadcast::Sender<String>,
 }
@@ -266,10 +272,11 @@ impl Service {
             queue,
             events,
         };
+        let all = service.runs.clone();
         let (limits, events) = (service.limits.clone(), service.events.clone());
         std::thread::Builder::new()
             .name("olb-runs".into())
-            .spawn(move || work(&jobs, &limits, &events))?;
+            .spawn(move || work(&jobs, &all, &limits, &events))?;
         Ok(service)
     }
 
@@ -330,6 +337,43 @@ impl Service {
         resolution: Option<usize>,
         parent: Option<RunId>,
     ) -> Result<Arc<Run>, ServiceError> {
+        let start = match parent {
+            Some(id) => {
+                let parent = self.run(id)?;
+                if !parent.status().is_final() {
+                    return Err(ServiceError::Conflict(format!("run {id} is not over yet")));
+                }
+                Some(parent.file(&format!("{}.ckpt", parent.name))?)
+            }
+            None => None,
+        };
+        self.enqueue(text, resolution, parent, None, start)
+    }
+
+    /// Run a finished run again from what its directory holds, and compare all files bit by
+    /// bit. The result is in `provenance.identical` and `provenance.different`.
+    pub fn repeat(&self, id: RunId) -> Result<Arc<Run>, ServiceError> {
+        let old = self.run(id)?;
+        let known = lock(&old.state).provenance["files"].is_object();
+        if old.status() != Status::Finished || !known {
+            return Err(ServiceError::Conflict(format!(
+                "run {id} has not finished or has no checksums"
+            )));
+        }
+        let text = fs::read_to_string(old.dir.join("case.toml"))?;
+        let start = Some(old.dir.join(START)).filter(|s| s.exists());
+        let resolution = old.resolution.map(|n| n as usize);
+        self.enqueue(&text, resolution, old.parent, Some(id), start)
+    }
+
+    fn enqueue(
+        &self,
+        text: &str,
+        resolution: Option<usize>,
+        parent: Option<RunId>,
+        repeats: Option<RunId>,
+        start: Option<PathBuf>,
+    ) -> Result<Arc<Run>, ServiceError> {
         let (case, check) = self.prepare(text, resolution)?;
         let updates = check.stored_cells as f64 * check.steps as f64;
         if updates > self.limits.cell_updates {
@@ -345,16 +389,6 @@ impl Service {
                 self.limits.output_gib
             )));
         }
-        let start = match parent {
-            Some(id) => {
-                let parent = self.run(id)?;
-                if !parent.status().is_final() {
-                    return Err(ServiceError::Conflict(format!("run {id} is not over yet")));
-                }
-                Some(parent.file(&format!("{}.ckpt", parent.name))?)
-            }
-            None => None,
-        };
         let mut runs = lock(&self.runs);
         let open = runs.values().filter(|r| !r.status().is_final()).count();
         if open >= self.limits.queue {
@@ -368,6 +402,7 @@ impl Service {
             name: case.name().to_string(),
             dir: dir.clone(),
             parent,
+            repeats,
             resolution: resolution.map(|n| n as u64),
             check: json::check(&check),
             case: Some(case),
@@ -379,6 +414,7 @@ impl Service {
                 thinning: 1,
                 intervals: 0,
                 report: Value::Null,
+                provenance: Value::Null,
                 frame: None,
             }),
         });
@@ -452,6 +488,7 @@ impl Service {
 }
 
 type Checked = (Case, Preflight);
+type Runs = Mutex<BTreeMap<RunId, Arc<Run>>>;
 
 /// Checkpoint from which a run starts.
 const START: &str = "start.ckpt";
@@ -492,6 +529,7 @@ fn earlier_runs(data: &Path) -> io::Result<BTreeMap<RunId, Arc<Run>>> {
             name: s["name"].as_str().unwrap_or_default().into(),
             dir,
             parent: s["parent"].as_u64(),
+            repeats: s["repeats"].as_u64(),
             resolution: s["resolution"].as_u64(),
             check: s["check"].clone(),
             case: None,
@@ -503,6 +541,7 @@ fn earlier_runs(data: &Path) -> io::Result<BTreeMap<RunId, Arc<Run>>> {
                 thinning: 1,
                 intervals: 0,
                 report: s["report"].clone(),
+                provenance: s["provenance"].clone(),
                 frame: None,
             }),
         };
@@ -511,7 +550,31 @@ fn earlier_runs(data: &Path) -> io::Result<BTreeMap<RunId, Arc<Run>>> {
     Ok(runs)
 }
 
-fn work(jobs: &Receiver<Arc<Run>>, limits: &Limits, events: &broadcast::Sender<String>) {
+/// What made the files of a run, and their checksums. A repeated run is compared with its
+/// original.
+fn provenance(run: &Run, r: &olb_case::Report, runs: &Runs) -> io::Result<Value> {
+    let files = olb_data::checksums(&run.dir, &r.files)?;
+    let mut p = json!({ "version": env!("CARGO_PKG_VERSION"), "files": files });
+    let old = run.repeats.and_then(|id| lock(runs).get(&id).cloned());
+    if let Some(old) = old {
+        let old = lock(&old.state).provenance["files"].clone();
+        let old = old.as_object().cloned().unwrap_or_default();
+        let new = p["files"].as_object().cloned().unwrap_or_default();
+        let names = old.keys().chain(new.keys());
+        let different: std::collections::BTreeSet<_> =
+            names.filter(|n| old.get(*n) != new.get(*n)).collect();
+        p["identical"] = json!(different.is_empty() && !r.stopped);
+        p["different"] = json!(different);
+    }
+    Ok(p)
+}
+
+fn work(
+    jobs: &Receiver<Arc<Run>>,
+    runs: &Runs,
+    limits: &Limits,
+    events: &broadcast::Sender<String>,
+) {
     let mut pictures = VecDeque::new();
     // ends when the last `Service` is dropped
     while let Ok(run) = jobs.recv() {
@@ -522,18 +585,25 @@ fn work(jobs: &Receiver<Arc<Run>>, limits: &Limits, events: &broadcast::Sender<S
         announce(&run, events);
         // a defect in one case must not take the service down
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            compute(&run, limits, events)
+            let report = compute(&run, limits, events)?;
+            let provenance = provenance(&run, &report, runs).map_err(|e| e.to_string())?;
+            Ok::<_, String>((report, provenance))
         }));
-        let (status, report) = match result {
-            Ok(Ok(r)) if r.stopped => (Status::Stopped, json::report(&r)),
-            Ok(Ok(r)) => (Status::Finished, json::report(&r)),
-            Ok(Err(e)) => (Status::Failed(e), Value::Null),
-            Err(_) => (Status::Failed("internal error".into()), Value::Null),
+        let (status, report, provenance) = match result {
+            Ok(Ok((r, p))) if r.stopped => (Status::Stopped, json::report(&r), p),
+            Ok(Ok((r, p))) => (Status::Finished, json::report(&r), p),
+            Ok(Err(e)) => (Status::Failed(e), Value::Null, Value::Null),
+            Err(_) => (
+                Status::Failed("internal error".into()),
+                Value::Null,
+                Value::Null,
+            ),
         };
         {
             let mut s = lock(&run.state);
             s.status = status;
             s.report = report;
+            s.provenance = provenance;
         }
         announce(&run, events);
         pictures.push_back(run);
@@ -572,6 +642,7 @@ fn compute(
         blocks: threads,
         output: Some(run.dir.clone()),
         resume: start.exists().then_some(start),
+        start: None,
     };
     let mut watcher = Watcher {
         run,

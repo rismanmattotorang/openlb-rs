@@ -2,7 +2,7 @@
 //! A session as an agent would have it: only the texts of the tools, no knowledge of the
 //! repository.
 
-use olb_agent::{Agent, Budget};
+use olb_agent::{Agent, Budget, Event, Planner};
 use olb_serve::{Client, Limits, Service, Studio, http};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -98,7 +98,7 @@ fn the_protocol_is_followed() {
     );
     let tools = s.ask("tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 11);
     assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
     let mut out = Vec::new();
     s.agent
@@ -154,6 +154,14 @@ fn an_agent_sets_up_and_judges_a_run() {
         assert!(profile[0].is_null() && profile[profile.len() / 2].as_f64().unwrap() > 0.0);
     }
     assert!(errors[1] < 0.3 * errors[0], "{errors:?}");
+    // A4: the record of the run is enough to get the same bits again
+    let again = s.call("repeat_run", json!({ "run": 1 })).unwrap();
+    let id = again["run"]["id"].clone();
+    assert_eq!(again["run"]["repeats"], 1);
+    let wait = json!({ "run": id, "seconds": 60 });
+    let again = s.call("wait_for_run", wait).unwrap();
+    assert_eq!(again["provenance"]["identical"], true, "{again}");
+    assert!(again["provenance"]["files"].as_object().unwrap().len() >= 2);
 }
 
 /// A3: what an agent must not be able to do.
@@ -217,4 +225,133 @@ fn policy_holds() {
     assert_eq!(log.len(), 12);
     assert!(log[1]["error"].as_str().unwrap().contains("unknown tool"));
     assert_eq!(log[11]["budget"]["runs_left"], 0);
+}
+
+/// A server with the chat interface of a language model, whose answers a script gives. It
+/// refuses `tools`, as Smiley does.
+fn model(script: impl Fn(usize, &Value) -> String + Send + 'static) -> u16 {
+    use std::io::{BufRead, BufReader, Read};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for (turn, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                let lower = line.to_lowercase();
+                if let Some(n) = lower.strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert!(body["tools"].is_null());
+            let text = script(turn, &body["messages"]);
+            let answer =
+                json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] });
+            let answer = answer.to_string();
+            let n = answer.len();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n\r\n{answer}"
+            )
+            .unwrap();
+        }
+    });
+    port
+}
+
+/// The JSON that the last message brings.
+fn result(messages: &Value) -> Value {
+    let last = messages.as_array().unwrap().last().unwrap();
+    let text = last["content"].as_str().unwrap();
+    serde_json::from_str(text.trim_start_matches("Result:\n")).unwrap()
+}
+
+/// A2: a run fails, the model reads why, changes the case and comes to a result. The script
+/// takes everything from the messages, as a model must.
+#[test]
+fn a_model_recovers_from_a_failed_run() {
+    let call = |tool: &str, a: Value| json!({ "tool": tool, "arguments": a }).to_string();
+    let port = model(move |turn, m| match turn {
+        0 => {
+            let system = m[0]["content"].as_str().unwrap();
+            assert!(system.contains("submit_run") && m[1]["content"] == "drag it");
+            // not JSON: the model is told how to answer
+            "I will read the case first.".into()
+        }
+        1 => {
+            let last = m.as_array().unwrap().last().unwrap();
+            assert!(
+                last["content"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Error: reply with one")
+            );
+            let read = call("read_case", json!({ "name": "cavity2d" }));
+            format!("<think>A cavity.</think>```json\n{read}\n```")
+        }
+        2 => {
+            // far too thin a fluid for the grid
+            let case = result(m).as_str().unwrap().to_string();
+            let case = case
+                .replace("reference = \"ghia_re100\"", "")
+                .replace("viscosity = 0.01", "viscosity = 0.00001")
+                .replace("lattice_velocity = 0.1", "lattice_velocity = 0.3");
+            call("submit_run", json!({ "case": case, "resolution": 24 }))
+        }
+        3 | 6 => {
+            let id = result(m)["run"]["id"].clone();
+            call("wait_for_run", json!({ "run": id, "seconds": 60 }))
+        }
+        4 => {
+            let run = result(m);
+            assert_eq!(run["status"], "failed", "{run}");
+            assert!(run["error"].as_str().unwrap().len() > 10);
+            call("read_case", json!({ "name": "cavity2d" }))
+        }
+        5 => {
+            let case = result(m).as_str().unwrap().to_string();
+            call("submit_run", json!({ "case": case, "resolution": 24 }))
+        }
+        _ => {
+            let run = result(m);
+            assert_eq!(run["status"], "finished", "{run}");
+            let error = run["report"]["error"]["l2"].as_f64().unwrap();
+            json!({ "answer": format!("the error is {error:.3}") }).to_string()
+        }
+    });
+    let mut s = session("a2", Budget::default());
+    let mut events = Vec::new();
+    let answer = Planner::new(port)
+        .work(&mut s.agent, "drag it", &mut |e| events.push(e.clone()))
+        .unwrap();
+    assert!(answer.starts_with("the error is 0.0"), "{answer}");
+    let calls = events.iter().filter(|e| matches!(e, Event::Call { .. }));
+    assert_eq!((calls.count(), events.len()), (6, 7));
+}
+
+#[test]
+fn a_model_that_goes_in_circles_is_stopped() {
+    let port = model(|_, _| r#"{"tool": "read_case", "arguments": {"name": "x"}}"#.into());
+    let mut s = session("circles", Budget::default());
+    let planner = Planner::new(port);
+    let e = planner.work(&mut s.agent, "go", &mut |_| {}).unwrap_err();
+    assert!(e.to_string().contains("repeats"), "{e}");
+    let port = model(|n, _| {
+        format!(
+            r#"{{"tool": "run_status", "arguments": {{"run": {}}}}}"#,
+            n + 1
+        )
+    });
+    let planner = Planner {
+        turns: 5,
+        ..Planner::new(port)
+    };
+    let e = planner.work(&mut s.agent, "go", &mut |_| {}).unwrap_err();
+    assert!(e.to_string().contains("5 answers"), "{e}");
 }

@@ -156,6 +156,10 @@ The following were found in Phase 2.
 | F29 | On the steps of a voxelised pipe the wall shear stress is right on average (4.5 % low on 10 cells per radius) and up to 28 % off at single points | stated where the function is documented; maps of the wall shear stress need curved walls | `olb-bio`: `tests/pulse.rs` |
 | F30 | An independent review of Phase 4 found 16 defects, none in the ported formulas. The worst: a heat case in a fluid at rest "converged" before any heat had moved, because the residual saw only the kinetic energy; the bounds of F28 replaced a fluid by another one without a word; bricks of the skin model were a cell too thin | the residual is the larger change of energy and temperature; the check refuses or names a viscosity law that leaves the bounds at the shear rates of the case, and the report gives the share of cells held there; h cells make a brick |
 | F31 | Functions that read one cell answered for cells of other processes as if these were at rest, so a checkpoint or a force of a distributed lattice would have been wrong without a sign | `rho_u`, `stress` and the force panic there, `save` returns an error; the gathering functions work on any distribution |
+| F32 | A run that started from its own steady state still needed nine tenths of the steps of one from rest: the cells of moving and resting walls had no non-equilibrium part, and these errors decay as slowly as the flow develops | the start state gets the stress on wall cells too, from one-sided differences, and the pressure of the fluid next to them; the same run then needs a seventh | `olb-ml`: `tests/guard.rs` |
+| F33 | The chat server of Smiley refuses requests that carry `tools`, and messages with the role `tool`; an earlier version of this document said the opposite | the tools are part of the text and the model answers with one JSON object, which works with any server of this interface | `olb-agent`: `tests/agent.rs` |
+| F34 | A network inside the collision costs far more than the collision: on one core a step with 97 weights took 40 times as long as with the Smagorinsky model | stated in Section 7.2; evaluating rows instead of cells is the way to a usable speed | `olb-ml`: `tests/guard.rs` |
+| F35 | An independent review of Phase 5 found 18 defects. The worst: a data set recorded values that the case had rounded away, because `1` in a file was taken for a whole number; a start from a prediction changed runs that do not end at a steady state; the start of a driven flow was too fast by half a force, and cells of bounce-back walls held a fluid at rest instead of what the flow sends into them | values are rounded only where the case takes whole numbers, and then recorded so; a start needs `run.residual`; the start has the half force, and bounce-back cells hold the reflected populations | `olb-data`, `olb-ml`: tests |
 
 The paper still describes the design of v1.0. Where the two differ, this section is right; F3 to F6 qualify the statements of Theorems 7 and 8 there.
 
@@ -168,7 +172,7 @@ The paper still describes the design of v1.0. Where the two differ, this section
 ```
  L6  Frontends        studio (Tauri 2 + React + Nivo + vtk.js) · olb-tui (Ratatui) · olb-viz (egui + wgpu)
  L5  Control plane    olb-serve (axum: REST, WebSocket) · olb-agent (MCP) · olb-cli
- L4  Intelligence     olb-ml (FieldModel, Smiley client, ONNX Runtime) · olb-data · olb-ad · olb-opt
+ L4  Intelligence     olb-ml (FieldModel, learned closure, guard) · olb-data · olb-ad · olb-opt
  L3  Domain packs     olb-bio (healthcare) · olb-cosmo (beauty and cosmetics)
  L2  Simulation       olb-case · olb-geometry · olb-boundary · olb-couplings · olb-particles · olb-functors · olb-io
  L1  Lattice engine   olb-lattice · olb-comm · olb-codegen · olb-kernels · olb-platform-{cpu,simd,wgpu,cuda,ffi}
@@ -179,7 +183,7 @@ A crate may depend only on crates in its own layer or below. `cargo xtask check-
 
 ### 4.2 Workspace
 
-Implemented in Phases 0 to 4: `olb-core`, `olb-descriptor`, `olb-cell`, `olb-vmem`, `olb-codegen`, `olb-kernels`, `olb-platform-simd`, `olb-field`, `olb-dynamics`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`, `olb-serve`, `olb-agent`, `olb-tui`, `olb-comm`, `olb-couplings`, `olb-bio`, `olb-cosmo`, plus `olb-testkit` (golden files and random numbers for tests; a dev-dependency only). The rest is planned.
+Implemented in Phases 0 to 5: `olb-core`, `olb-descriptor`, `olb-cell`, `olb-vmem`, `olb-codegen`, `olb-kernels`, `olb-platform-simd`, `olb-field`, `olb-dynamics`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`, `olb-serve`, `olb-agent`, `olb-tui`, `olb-comm`, `olb-couplings`, `olb-bio`, `olb-cosmo`, `olb-ad`, `olb-opt`, `olb-data`, `olb-ml`, plus `olb-testkit` (golden files and random numbers for tests; a dev-dependency only). The rest is planned.
 
 ```
 openlb-rs/
@@ -207,10 +211,10 @@ openlb-rs/
 │  ├─ olb-io             VTI, Zarr v3, NIfTI, checkpoints; planned: HDF5
 │  ├─ olb-case           typed case model and builder, pre-flight validation
 │  ├─ olb-ad, olb-opt    differentiation and optimisation
-│  ├─ olb-ml             FieldModel trait, guard, backends (smiley, ort)
+│  ├─ olb-ml             FieldModel trait, POD, network, learned closure, verification
 │  ├─ olb-data           dataset writers, provenance, manifests
 │  ├─ olb-bio, olb-cosmo domain packs
-│  ├─ olb-agent          MCP server: tools, budget, log
+│  ├─ olb-agent          MCP server: tools, budget, log; conversation with a local language model
 │  ├─ olb-serve          control-plane server (axum, tokio)
 │  ├─ olb-tui            terminal frontend (ratatui, crossterm)
 │  ├─ olb-viz            native viewer (eframe/egui + wgpu)
@@ -363,18 +367,21 @@ Smiley Core is a CPU inference engine for language models: about 29,600 lines of
 
 | Plane | What | Availability | Interface |
 |---|---|---|---|
-| S1 Language | Local language models plan and operate simulations through tools | Now | `olb-agent` MCP tools; its `/v1/chat/completions` with tool calls |
+| S1 Language | Local language models plan and operate simulations through tools | Now | `olb ask`: `/v1/chat/completions`, with the tools of `olb-agent` in the text (F33) |
 | S2 Field | Operator-transformer field models (tensor in, tensor out) served by Smiley Core | Requires a Smiley Core extension (`FieldSession`, endpoint `/v1/fields/predict`) | `olb-ml::backend::smiley`; shared-memory tensors, safetensors weights |
 | S3 Embedded | `smiley-core` linked as a library in the desktop shell for an offline assistant | Now (crate has one dependency) | Rust API `Session`, `SessionCfg` |
 
-Until S2 exists, `olb-ml::backend::ort` runs field models exported to ONNX behind the same trait. The S2 extension is specified in Appendix B of the paper and tracked as risk R4.
+The S2 extension is specified in Appendix B of the paper and tracked as risk R4.
 
 ```rust
 pub trait FieldModel: Send {
-    fn spec(&self) -> &ModelSpec;       // fields, units, grid, receptive field, precision, licence, hash
-    fn predict(&mut self, input: &FieldBatch, out: &mut FieldBatch) -> Result<Diagnostics, ModelError>;
+    fn spec(&self) -> &ModelSpec;       // kind, parameters with their range, grid, case of the training
+    fn predict(&mut self, parameters: &[f64]) -> Result<Prediction, ModelError>;   // flow in SI units, names outside the range
+    fn predict_case(&mut self, case: &str) -> Result<Prediction, ModelError>;      // refuses a case with other physics
 }
 ```
+
+The trait takes the parameters of a case and returns its steady flow. `Pod` implements it without other software: proper orthogonal decomposition of the training flows, with strengths interpolated by cubic radial functions. Model files are safetensors, which cannot carry code. Models that take a field as input, in ONNX or on Smiley Core, need a second method and are not built.
 
 ### 7.2 Roles of field models
 
@@ -383,8 +390,16 @@ pub trait FieldModel: Send {
 | R1 Data engine | openlb-rs generates training and evaluation trajectories (Zarr, manifest with seeds and hashes) | deterministic mode |
 | R2 Verifier | LBM rollout from the same initial and boundary data scores a model prediction | — |
 | R3 Warm start | model prediction initialises the lattice to shorten spin-up | projection + verification window (Prop. 16) |
-| R4 Closure | learned sub-grid or wall model as a `Dynamics` combination rule | Mach and relaxation guard each step; classical fallback |
+| R4 Closure | learned sub-grid or wall model as a `Dynamics` combination rule | the viscosity ratio is bounded on every cell and step, with the classical model as fallback; the run itself stops at an unsound density or velocity |
 | R5 Surrogate | model answers a query without simulation | must carry an R2 error estimate for the regime |
+
+**How a prediction enters the lattice** (`Options::start`, D16). Density, velocity and stress of every cell pass the projection of Prop. 16 (`olb_dynamics::admit`): the density is kept, a velocity beyond the limit of the case check is shortened, and the stress is reduced until no population is negative. The stress follows from the velocity by differences. The lattice then makes 200 steps on trial; if density or velocity leave the limits, the run starts from rest instead. The report says whether the prediction was used and in how many cells it had to be changed. A prediction therefore changes how long a steady run takes and not where it ends, within the residual of the case. It cannot be combined with heat, a checkpoint or `start_up`.
+
+**How a closure is guarded** (`olb_ml::LearnedViscosity`). The network maps the stress of a cell to an eddy viscosity. An answer that is not a number, negative or too large is replaced by that of the Smagorinsky model on this cell and step, and counted. At present this costs too much for production (F34).
+
+**Data sets** (`olb dataset`). A recipe names a case, ranges and a seed. The samples form a Latin hypercube. The manifest holds the case, all values, the version and the SHA-256 of every file; `--verify` compares the files, refuses missing, additional and special ones, and reads nothing outside the set; `--reproduce` runs a sample again and compares the bits. A recipe can name only a case below its own directory. Whole numbers are rounded before they are recorded. A `Pod` learns from steady samples only. `olb train` fits a `Pod` and lets the solver judge it on the samples that were set apart.
+
+**Gradients** (`olb-ad`, `olb-opt`). `Dual` differentiates a whole simulation forward through the plain kernels. `Adjoint` runs the traced collision backwards, with the states recomputed from a bounded number of checkpoints, and gives the gradient with respect to relaxation frequency, magic parameter, Smagorinsky constant and force at the cost of a few runs. It covers periodic domains with full-way bounce-back walls in one block. `Lbfgs` minimises within bounds.
 
 ### 7.3 Agent tools (`olb-agent`, `olb mcp`)
 
@@ -395,11 +410,14 @@ The Model Context Protocol over standard input and output, one JSON message per 
 | `list_cases`, `read_case` | ready-made cases to start from |
 | `check_case`, `suggest_resolution` | errors, warnings, dimensionless numbers and cost, without a run; five grids compared |
 | `submit_run`, `list_runs`, `run_status`, `wait_for_run`, `stop_run` | runs; `parent` continues a run or branches off it |
+| `repeat_run` | runs a finished run again from its record and compares the checksums of all files |
 | `sample_flow` | at most 24 × 24 values on a plane, short enough for a language model |
 
 Policy. The agent is a client of the control plane and can do no more than Studio can. It names cases and runs, never paths or commands; unknown arguments are refused. The limits of the server hold for each run, and a budget of runs and cell updates holds for the session. The cost of a run is charged when it starts, and stopping does not refund it. Every call becomes one line in `agent.jsonl`; when the log cannot be written the session ends. Texts in case files are declared to the model as data; the protection is that no tool can do harm, not that the model obeys.
 
-Planned with their crates: `register_model`, `export_dataset`, `gradient`.
+**A language model of one's own** (`olb ask "…"`). `Planner` gives a task to a model behind a chat interface on this machine, by default Smiley Core on port 8787, and carries out what it asks for until it has an answer. The address is always 127.0.0.1. The model answers with one JSON object per message. It gets refusals and unreadable answers back as text; the same call four times in a row, or 40 answers, end the conversation.
+
+Not built: `register_model`, `export_dataset`, `gradient` as tools. The command line has the first two.
 
 ---
 
@@ -418,12 +436,14 @@ One process owns the runs; `olb serve` starts it. Frontends are stateless client
 | `GET /api/runs/{id}/history` | at most 2000 samples of the residual and the forces |
 | `GET /api/runs/{id}/slice` | one plane as `f32`: six words (width, height, planes, step, lowest, highest value), then the values; NaN is solid |
 | `GET /api/runs/{id}/files/{name}` | fields, checkpoint, case |
+| `POST /api/runs/{id}/repeat` | starts a finished run again; `provenance.identical` of the new run says whether all files have the same bits |
 | `POST /api/runs/{id}/stop` | ends a run at the next step and writes its checkpoint |
 | `GET /api/events` (WebSocket) | a message whenever a run makes progress |
 
 - **Same numbers.** A run started here has the bits of `olb run`: the time loop only shows its state to an `Observer`. The copy for the pictures is thinned out to a fixed number of cells.
 - **Limits.** Memory (including the history of a force), cell updates, size of the written files, time and queue length are set by whoever starts the server. At most two checks compute at a time. A case file can lower them and not raise them.
 - **Reach.** The server listens on 127.0.0.1 and has no accounts, so remote use goes through an SSH tunnel. It refuses requests whose `Host` is not local, whose `Origin` is another server, local or not, or that a browser marks as caused by another site (`Sec-Fetch-Site`); otherwise any web page open on the same machine could start runs.
+- **Provenance.** Each run records the version of the program and the SHA-256 of its files.
 - **Persistence.** Each run has a directory with its case, state and results. After a restart, finished runs are listed again and can be continued. Several servers may share a directory; each lists the runs that were there when it started. The pictures of the last four runs stay in memory.
 
 ### 8.2 Frontends
@@ -501,7 +521,8 @@ Each pack ships cases, parameter libraries, functors and report templates; it ad
 | axum | 0.8 | MIT | HTTP and WebSocket (`olb-serve`) |
 | tokio | 1.55 | MIT | runtime of axum |
 | tokio-util | 0.7 | MIT | files as a stream of pieces |
-| serde_json | 1.0 | MIT/Apache-2.0 | control plane and agent messages |
+| serde_json | 1.0 | MIT/Apache-2.0 | control plane, agent messages, manifests, model files |
+| sha2 | 0.10 | MIT/Apache-2.0 | checksums of data sets and runs (`olb-data`) |
 | ratatui | 0.30 | MIT | terminal frontend (`olb-tui`) |
 | naga | 31.0 | MIT/Apache-2.0 | validates shaders; tests of `olb-codegen` only |
 | mpi (rsmpi) | 0.8 | MIT/Apache-2.0 | MPI (`olb-comm`), only with the feature `mpi` |
@@ -647,8 +668,8 @@ Phases are ordered by dependency and closed by gates, not by dates. The week est
 | 2 Kernels | `olb-codegen` (exact, then fast), SIMD, `olb-vmem`, load balancer; Bouzidi walls and force evaluation | **G2**, below | **implemented** |
 | 3 Control plane | `olb-serve`, `olb-agent`, `olb-tui`, Studio; WGSL emitter validated without a GPU | **G3**, below | **implemented** |
 | 4 Production core | generalised Newtonian fluids, advection–diffusion and heat, STL and mask geometry, MPI, first `olb-bio` and `olb-cosmo` cases, Zarr | **G4**, below | **implemented** |
-| 5 Intelligence | `olb-ad`, `olb-data`, `olb-ml` with guard, `olb-opt`, Smiley Core language plane | **G5** M1–M5, A2, A4 pass | next |
-| 6 Breadth | multiphase, free surface, particles, FSI, refinement, uncertainty; packs complete | **G6** remaining H, B, C cases pass | |
+| 5 Intelligence | `olb-ad`, `olb-data`, `olb-ml` with guard, `olb-opt`, Smiley Core language plane | **G5**, below | **implemented** |
+| 6 Breadth | multiphase, free surface, particles, FSI, refinement, uncertainty; packs complete | **G6** remaining H, B, C cases pass | next |
 | 7 Scale | multi-node scaling | **G7** scaling within 5 % of OpenLB; needs a cluster | deferred |
 | 8 Research | StableHLO emitter, Smiley Core field plane | per item | |
 | GPU track | wgpu backend, CUDA native, HIP and SYCL through FFI, native viewer | T1′ across backends; ≥ 0.8× OpenLB CUDA f32 through wgpu, ≥ 0.95× native; needs hardware (O4) | deferred |
@@ -728,7 +749,23 @@ Two of the four instruction sets have run: AVX2 on the reference machine and NEO
 
 **Open.** `olb run` uses one process; MPI is offered by the library, where checkpoints and forces need a lattice in one process. Heat cannot be combined with openings, obstacles or vessels yet. H1 and H2 (aorta, aneurysm) need their STL files and curved walls with openings on them; they are part of Phase 6, as are DICOM and Windkessel outlets.
 
-### 13.7 GPU track
+### 13.7 Gate G5
+
+| Criterion | Evidence |
+|---|---|
+| M1 a data set has the same bits when it is made again; a changed file is found | `olb-data`: `tests/dataset.rs` |
+| M2 the solver judges a prediction: a cavity that the model has not seen, velocity off by less than 5 % (measured: 0.02 %) | `olb-ml`: `tests/guard.rs` |
+| M3 a learned eddy viscosity gives the flow of its teacher within 1 % (measured: 0.06 %); with broken weights the classical model answers in every cell | same |
+| M4 gradients: forward, backward and by finite differences agree, for BGK, TRT and Smagorinsky; force and viscosity recovered from a flow | `olb-ad`: `tests/gradients.rs`; `olb-opt`: `tests/inverse.rs` |
+| M5 a run that starts from a prediction ends where the one from rest ends, in less than two thirds of the steps (measured, with the steps of the trial: 1680 instead of 2700; a driven channel from its own end: 720 and 432 instead of 7776 between bounce-back and interpolated walls); a nonsensical prediction leaves the result bitwise unchanged | `olb-ml`: `tests/guard.rs` |
+| M6 latency measured: 0.29 s for 96³ cells from 8 shapes on the busy reference machine; closure F34 | same, `-- --ignored` |
+| Prop. 16: density, momentum and sign of the populations after the projection | `olb-dynamics`: `src/admissible.rs` |
+| A2 a scripted model reads why its run failed, changes the case and comes to a result | `olb-agent`: `tests/agent.rs` |
+| A4 a run repeated from its record has the same bits | same |
+
+**Open.** No real language model has used `olb ask`: none was running on the reference machine. All flows of the tests are two-dimensional and steady. The closure has learned from the Smagorinsky model and not from resolved turbulence, so it shows the mechanism and no gain. The adjoint knows no openings or curved walls. `Flow` and `Frame` carry whole fields as plain numbers in SI units; the unit types of D15 cover single quantities only.
+
+### 13.8 GPU track
 
 | Packet | Content | Done when |
 |---|---|---|
@@ -754,7 +791,7 @@ What the CPU code already provides for this track:
 | R1 | wgpu compute throughput below target (bounds checks, no virtual-memory ring) | Medium | High | measured first in the GPU track (packet G.3); CUDA native pulled forward; FFI to OpenLB CUDA as fallback |
 | R2 | Numerical drift introduced during AI-assisted translation | Medium | Very high | T1 bitwise tests, lock-step, hold-out cases, independent review |
 | R3 | Monomorphisation compile time | High | Medium | occurred in Phase 1 (F14); solved by one virtual call per row of cells. With all kernels a release build of `olb` takes about three minutes on four busy cores |
-| R4 | Smiley Core field plane not available | Medium | Medium | `ort` backend behind the same trait from the start |
+| R4 | Smiley Core field plane not available | Medium | Medium | field models run in `olb-ml` without another engine; ONNX or Smiley Core only on measured need |
 | R5 | No Rust path to HIP, SYCL, TPU | Certain | Medium | FFI for HIP and SYCL; TPU limited to served inference |
 | R6 | Licence: GPL-3.0-or-later decision, medical and cosmetic data confidentiality | Low | High | legal review (O1); local-only inference; policy engine |
 | R7 | Upstream changes during the port | Certain | Medium | pin `11b5b76e`; quarterly re-base of the oracle |
@@ -768,7 +805,7 @@ What the CPU code already provides for this track:
 | ID | Decision | Recommendation | Owner |
 |---|---|---|---|
 | O1 | Licence of openlb-rs | GPL-3.0-or-later; the repository carries this licence, the legal sign-off is still open | Legal |
-| O2 | Field plane: build in Smiley Core or keep `ort` | specify now, decide at G5 on measured need | Maintainers |
+| O2 | Field plane: Smiley Core, `ort`, or neither | neither for now: the first model needs no engine; decide when a model with a field as input is wanted | Maintainers |
 | O3 | CUDA native before or after the control plane | after, unless G3 fails | Architect |
 | O4 | Hardware for the GPU track and gate G7 | reserve one NVIDIA node early; G7 is conditional on access | Management |
 | O6 | Report F11 (forced TRT) to the OpenLB developers | yes, with the rational-arithmetic proof | Maintainers |

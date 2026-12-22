@@ -15,6 +15,8 @@ workspace = true
 olb-agent = { path = "../olb-agent" }
 olb-case = { path = "../olb-case" }
 olb-cosmo = { path = "../olb-cosmo" }
+olb-data = { path = "../olb-data" }
+olb-ml = { path = "../olb-ml" }
 olb-serve = { path = "../olb-serve" }
 clap.workspace = true
 rayon.workspace = true

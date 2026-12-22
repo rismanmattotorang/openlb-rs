@@ -92,6 +92,12 @@ const TOOLS: &[Tool] = &[
         || json!({ "case": case(), "resolution": resolution(), "parent": run() }),
         &["case"],
     ),
+    (
+        "repeat_run",
+        "Run a finished run again from its record and compare all files bit by bit. The answer is in `provenance.identical` of the new run.",
+        || json!({ "run": run() }),
+        &["run"],
+    ),
     ("list_runs", "All runs with their state.", || json!({}), &[]),
     (
         "run_status",
@@ -246,31 +252,18 @@ pub(crate) fn call(
             let cost = check(resolution)?["cell_updates"]
                 .as_f64()
                 .unwrap_or(f64::MAX);
-            if budget.runs == 0 {
-                return Err("the budget of runs for this session is spent".into());
-            }
-            if cost > budget.cell_updates {
-                return Err(format!(
-                    "the run needs {cost:.2e} cell updates; {:.2e} are left in the budget of this session",
-                    budget.cell_updates
-                ));
-            }
             let body = json!({
                 "case": a.text("case")?,
                 "resolution": resolution,
                 "parent": a.number("parent")?,
             });
-            // Without a clear refusal the run may exist, so its cost stays charged.
-            let before = budget.clone();
-            budget.runs -= 1;
-            budget.cell_updates -= cost;
-            let run = client.post("/api/runs", &body).map_err(|e| {
-                if matches!(e, ClientError::Refused(_)) {
-                    *budget = before;
-                }
-                e.to_string()
-            })?;
-            Ok(json!({ "run": run, "budget": budget.json() }))
+            spend(client, budget, cost, "/api/runs", &body)
+        }
+        "repeat_run" => {
+            let path = format!("/api/runs/{}", a.run()?);
+            let cost = get(&path)?["check"]["cell_updates"].as_f64();
+            let cost = cost.unwrap_or(f64::MAX);
+            spend(client, budget, cost, &format!("{path}/repeat"), &json!({}))
         }
         "list_runs" => {
             let runs = get("/api/runs")?;
@@ -295,6 +288,37 @@ pub(crate) fn call(
         "sample_flow" => sample(client, &a),
         _ => Err(format!("unknown tool {name:?}")),
     }
+}
+
+/// Start a run within the budget.
+fn spend(
+    client: &Client,
+    budget: &mut Budget,
+    cost: f64,
+    path: &str,
+    body: &Value,
+) -> Result<Value, String> {
+    if budget.runs == 0 {
+        return Err("the budget of runs for this session is spent".into());
+    }
+    // a limit that is not a number allows nothing
+    if budget.cell_updates.is_nan() || cost > budget.cell_updates {
+        return Err(format!(
+            "the run needs {cost:.2e} cell updates; {:.2e} are left in the budget of this session",
+            budget.cell_updates
+        ));
+    }
+    // Without a clear refusal the run may exist, so its cost stays charged.
+    let before = budget.clone();
+    budget.runs -= 1;
+    budget.cell_updates -= cost;
+    let run = client.post(path, body).map_err(|e| {
+        if matches!(e, ClientError::Refused(_)) {
+            *budget = before;
+        }
+        e.to_string()
+    })?;
+    Ok(json!({ "run": run, "budget": budget.json() }))
 }
 
 fn sample(client: &Client, a: &Arguments<'_>) -> Result<Value, String> {

@@ -101,6 +101,13 @@ async fn submit(
     let run = blocking(move || s.submit(&b.case, b.resolution, b.parent)).await?;
     Ok((StatusCode::CREATED, Json(run.summary())))
 }
+async fn repeat(
+    State(s): State<Service>,
+    Path(id): Path<u64>,
+) -> Answer<(StatusCode, Json<Value>)> {
+    let run = blocking(move || s.repeat(id)).await?;
+    Ok((StatusCode::CREATED, Json(run.summary())))
+}
 async fn runs(State(s): State<Service>) -> Json<Value> {
     Json(s.runs().iter().map(|r| r.summary()).collect())
 }
@@ -212,6 +219,7 @@ pub fn router(service: Service, studio: Studio) -> Router {
         .route("/api/runs/{id}", get(run))
         .route("/api/runs/{id}/history", get(history))
         .route("/api/runs/{id}/stop", post(stop))
+        .route("/api/runs/{id}/repeat", post(repeat))
         .route("/api/runs/{id}/slice", get(slice))
         .route("/api/runs/{id}/files/{name}", get(file))
         .route("/api/events", get(events))

@@ -1265,11 +1265,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "olb-ad"
+version = "0.1.0"
+dependencies = [
+ "olb-boundary",
+ "olb-cell",
+ "olb-core",
+ "olb-descriptor",
+ "olb-dynamics",
+ "olb-geometry",
+ "olb-lattice",
+ "olb-platform-simd",
+ "olb-testkit",
+ "rayon",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "olb-agent"
 version = "0.1.0"
 dependencies = [
  "olb-serve",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -1339,6 +1357,8 @@ dependencies = [
  "olb-agent",
  "olb-case",
  "olb-cosmo",
+ "olb-data",
+ "olb-ml",
  "olb-serve",
  "rayon",
  "tokio",
@@ -1399,6 +1419,18 @@ dependencies = [
  "olb-geometry",
  "olb-lattice",
  "olb-testkit",
+]
+
+[[package]]
+name = "olb-data"
+version = "0.1.0"
+dependencies = [
+ "olb-case",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
@@ -1489,6 +1521,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "olb-ml"
+version = "0.1.0"
+dependencies = [
+ "olb-boundary",
+ "olb-case",
+ "olb-cell",
+ "olb-core",
+ "olb-data",
+ "olb-descriptor",
+ "olb-dynamics",
+ "olb-geometry",
+ "olb-lattice",
+ "olb-opt",
+ "olb-platform-simd",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
+name = "olb-opt"
+version = "0.1.0"
+dependencies = [
+ "olb-ad",
+ "olb-descriptor",
+ "olb-dynamics",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "olb-platform-simd"
 version = "0.1.0"
 dependencies = [
@@ -1506,6 +1568,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "olb-case",
+ "olb-data",
  "rayon",
  "serde",
  "serde_json",

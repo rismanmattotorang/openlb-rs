@@ -1,0 +1,27 @@
+[package]
+name = "olb-ad"
+description = "Derivatives of simulations: dual numbers and the discrete adjoint"
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+olb-cell = { path = "../olb-cell" }
+olb-core = { path = "../olb-core" }
+olb-descriptor = { path = "../olb-descriptor" }
+olb-dynamics = { path = "../olb-dynamics" }
+olb-platform-simd = { path = "../olb-platform-simd" }
+rayon.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+olb-boundary = { path = "../olb-boundary" }
+olb-lattice = { path = "../olb-lattice" }
+olb-geometry = { path = "../olb-geometry" }
+olb-testkit = { path = "../olb-testkit" }

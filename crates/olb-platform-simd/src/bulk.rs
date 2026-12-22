@@ -113,8 +113,9 @@ macro_rules! compiled {
 compiled!(D2Q9, D3Q15, D3Q19, D3Q27; f64);
 compiled!(D2Q9, D3Q15, D3Q19, D3Q27; f32);
 
-/// Collide the cells of a row one after the other.
-fn one_by_one<R: Float, D: Descriptor>(
+/// Collide the cells of a row one after the other: the simplest way to write a kernel. The
+/// function gets a cell and its relaxation frequency, if it has one of its own.
+pub fn one_by_one<R: Float, D: Descriptor>(
     rows: Rows<'_, '_, R>,
     f: impl Fn(&mut LocalCell<R, D>, &mut R) -> CellStatistic<R>,
 ) {
