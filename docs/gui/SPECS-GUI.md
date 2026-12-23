@@ -233,10 +233,10 @@ All phases are implemented. This table says what shows that a requirement is met
 | R-F1 | `the_files_of_the_solver_are_read`, `files_come_and_go`* |
 | R-F2 | the PNG writer in `olb-view`; the button: by hand only |
 | R-Q1 | `cargo run --release -p olb-render --example frames`: median 83 frames/s with reading back, 12.1 ms per frame, on an iMac with a Core i3-8100 and a Radeon Pro 555X (Metal), 2026-12-23. Other programs loaded the machine (load above 100 on 4 cores), so 10 % of the frames took longer than 110 ms; not repeated on an idle machine |
-| R-Q2 | `NO_WEBGPU=1 node apps/gui/web/test.mjs` hides WebGPU from the page: a plane and the view in space are drawn with WebGL2 (Chrome, Radeon Pro 555X). The gate runs the test in both ways. The Studio is unchanged |
+| R-Q2 | `NO_WEBGPU=1 node apps/gui/web/test.mjs` hides WebGPU from the page: a plane and the view in space are drawn with WebGL2 (Chrome, Radeon Pro 555X). The gate runs the test in both ways; on Linux, CI has no graphics card and Chrome uses what it offers there by itself. The Studio is unchanged |
 | R-Q3 | `the_network_needs_no_mouse`*; every control has a name in the interface tests that use it. With a screen reader: **not verified** |
 | R-Q4 | `a_lost_server_is_told`; wrong and cut-off files in `protocol.rs`, `vti.rs`, `net.rs` |
 
-**Not verified:** Linux and Windows with a screen (CI builds on Linux and runs the tests without a window there; Windows is not built), GPUs other than the Radeon Pro 555X, browsers other than Chrome, screen readers, and signed installers: the desktop program is one file that `cargo build --release` makes.
+**Not verified:** Linux and Windows with a screen (CI builds on Linux and runs the tests without a window there; Windows is not built), GPUs other than the Radeon Pro 555X, browsers other than Chrome, WebGPU in a browser on Linux (with WebGPU forced on a machine without a graphics card the canvas stayed empty), screen readers, and signed installers: the desktop program is one file that `cargo build --release` makes.
 
 **Size of the page:** 18.1 MiB of WebAssembly, 5.9 MiB after `gzip -9` (`cargo xtask web`).

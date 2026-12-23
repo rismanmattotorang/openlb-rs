@@ -22,6 +22,7 @@ if (!chrome) throw new Error("no Chrome found; name it in CHROME");
 
 const work = mkdtempSync(join(tmpdir(), "olb-gui-web-"));
 const children = [];
+const errors = [];
 const start = (program, args) => {
   const child = spawn(program, args, { stdio: ["ignore", "pipe", "pipe"] });
   children.push(child);
@@ -50,7 +51,8 @@ async function test() {
 
   start(chrome, ["--headless=new", "--no-first-run", `--user-data-dir=${join(work, "profile")}`,
     `--remote-debugging-port=${port + 1}`, "--window-size=1280,900", "--enable-unsafe-swiftshader",
-    "--enable-unsafe-webgpu",
+    // On Linux this would force WebGPU without a graphics card, and the canvas stays empty.
+    ...(process.platform === "linux" ? [] : ["--enable-unsafe-webgpu"]),
     ...(process.env.CI ? ["--no-sandbox"] : []), "about:blank"]);
   const pages = () => fetch(`http://127.0.0.1:${port + 1}/json`).then((r) => r.json());
   const page = await until("the browser", async () =>
@@ -60,7 +62,6 @@ async function test() {
   const socket = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((done, fail) => Object.assign(socket, { onopen: done, onerror: fail }));
   const answers = new Map();
-  const errors = [];
   let last = 0;
   socket.onmessage = ({ data }) => {
     const m = JSON.parse(data);
@@ -172,6 +173,9 @@ async function test() {
 
 try {
   await test();
+} catch (e) {
+  if (errors.length) console.error(`the console of the browser:\n${errors.join("\n")}`);
+  throw e;
 } finally {
   const ended = children.map((c) => new Promise((done) => {
     if (c.exitCode !== null) return done();
