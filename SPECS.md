@@ -840,7 +840,7 @@ How several processes share a case: all of them read it and build the same geome
 
 | Item | State | Evidence |
 |---|---|---|
-| StableHLO emitter for every collision model | done for BGK, TRT, Smagorinsky and BGK with force, which are compared with the solver over 20 steps (T1); the other models use the same path without a test; **not verified** on a TPU | `olb-lattice`: `tests/stablehlo.rs`; the CI job `tensor` with XLA on a CPU |
+| StableHLO emitter for every collision model | done: BGK, TRT, RLB, Smagorinsky, BGK with constant mean density, and BGK, TRT and Smagorinsky with a force are compared with the solver over 20 steps (T1). The mean density of the last step is an argument, which the caller has to compute. `Guo<Trt>`, which exists only for replays of upstream (F11), has no test; **not verified** on a TPU | `olb-lattice`: `tests/stablehlo.rs`; the CI job `tensor` with XLA on a CPU |
 | Smiley Core field plane | open: no model needs it yet (O2) | |
 | `cuda-oxide` | open: belongs to the GPU track | |
 

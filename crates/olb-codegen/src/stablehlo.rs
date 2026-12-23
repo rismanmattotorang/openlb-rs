@@ -136,6 +136,8 @@ fn shift<R: Float>(
 /// Arguments: the populations `f0`, `f1`, …, one tensor of `size` each; `solid`, a mask of the
 /// wall cells; then the numbers in [`SCALARS`]. Results: the populations after the step. A
 /// flat lattice has a last axis of size 1.
+/// `average_rho` is the mean density of the fluid cells before the last step, 1 at the start;
+/// only `ConstRhoBgk` reads it, and the caller has to compute it.
 pub fn step<R: Float, K: Collision<Expr>, D: NavierStokes>(size: [usize; 3]) -> String {
     let mut p = collision::<K, D>(false);
     // density and velocity of the cell are not asked for

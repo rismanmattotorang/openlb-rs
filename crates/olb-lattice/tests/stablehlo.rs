@@ -6,7 +6,7 @@ use olb_codegen::stablehlo::{self, SCALARS};
 use olb_core::Float;
 use olb_core::trace::Expr;
 use olb_descriptor::{D2Q9, D3Q19};
-use olb_dynamics::{Bgk, Collision, Guo, SmagorinskyBgk, Trt};
+use olb_dynamics::{Bgk, Collision, ConstRhoBgk, ForcedTrt, Guo, Rlb, SmagorinskyBgk, Trt};
 use olb_lattice::{BlockSpec, BulkKernels, DynamicsId, LatticeSpec, Model, SuperLattice};
 use std::collections::HashMap;
 
@@ -188,7 +188,12 @@ fn same_steps<R: Float, K: Collision<Expr>, D: BulkKernels<R>>(
             params.omega,
             params.smagorinsky,
             params.magic,
-            R::one(),
+            // what the last step found; only ConstRhoBgk reads it
+            if step == 0 {
+                R::one()
+            } else {
+                R::from_f64(l.statistics().average_rho)
+            },
         ];
         for (n, v) in SCALARS.iter().zip(numbers) {
             let values = vec![v];
@@ -224,4 +229,8 @@ fn tensor_programs_in_lock_step() {
     same_steps::<f64, Bgk, D3Q19>(Model::Bgk, false, [5, 7, 6]);
     same_steps::<f32, Bgk, D3Q19>(Model::Bgk, false, [5, 7, 6]);
     same_steps::<f64, SmagorinskyBgk, D3Q19>(Model::SmagorinskyBgk, false, [5, 7, 6]);
+    same_steps::<f64, Rlb, D2Q9>(Model::Rlb, false, [7, 9, 1]);
+    same_steps::<f64, ForcedTrt, D2Q9>(Model::Trt, true, [7, 9, 1]);
+    same_steps::<f64, Guo<SmagorinskyBgk>, D3Q19>(Model::SmagorinskyBgk, true, [5, 7, 6]);
+    same_steps::<f64, ConstRhoBgk, D2Q9>(Model::ConstRhoBgk, false, [7, 9, 1]);
 }
