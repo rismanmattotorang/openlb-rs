@@ -9,7 +9,10 @@
 mod bulk;
 mod pack;
 
-pub use bulk::{BulkKernel, BulkKernels, GeneralisedNewtonian, Model, one_by_one, vectorised};
+pub use bulk::{
+    BulkKernel, BulkKernels, GeneralisedNewtonian, Homogenised, Model, OrderParameter, ShanChenBgk,
+    one_by_one, vectorised,
+};
 
 use olb_cell::Params;
 use olb_core::Float;
@@ -90,6 +93,9 @@ pub struct Rows<'a, 'b, R> {
     pub pops: &'a mut [&'b mut [R]],
     /// Body force per axis; each slice is empty or as long as the row.
     pub force: [&'a [R]; 3],
+    /// Prescribed density, or the porosity for models that have one; empty or as long as the
+    /// row. Models of a fluid ignore it.
+    pub density: &'a [R],
     /// Prescribed velocity; empty or as long as the row. Models of a fluid ignore it.
     pub velocity: &'a [[R; 3]],
     /// Relaxation frequency of every cell; empty or as long as the row. Only models with

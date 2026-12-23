@@ -1,6 +1,6 @@
 [package]
 name = "olb-couplings"
-description = "Lattices that drive each other: flow and temperature"
+description = "Lattices that drive each other: flow and heat, two fluids; rigid bodies in a flow"
 version.workspace = true
 publish.workspace = true
 edition.workspace = true
@@ -14,12 +14,12 @@ workspace = true
 [dependencies]
 olb-core = { path = "../olb-core" }
 olb-descriptor = { path = "../olb-descriptor" }
+olb-dynamics = { path = "../olb-dynamics" }
 olb-lattice = { path = "../olb-lattice" }
 
 [dev-dependencies]
 olb-boundary = { path = "../olb-boundary" }
 olb-cell = { path = "../olb-cell" }
 olb-comm = { path = "../olb-comm" }
-olb-dynamics = { path = "../olb-dynamics" }
 olb-geometry = { path = "../olb-geometry" }
 olb-testkit = { path = "../olb-testkit" }

@@ -1551,6 +1551,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "olb-particles"
+version = "0.1.0"
+dependencies = [
+ "olb-cell",
+ "olb-core",
+ "olb-descriptor",
+ "olb-lattice",
+ "olb-testkit",
+ "rayon",
+]
+
+[[package]]
 name = "olb-platform-simd"
 version = "0.1.0"
 dependencies = [
@@ -1589,6 +1601,17 @@ dependencies = [
  "olb-serve",
  "ratatui",
  "serde_json",
+]
+
+[[package]]
+name = "olb-uq"
+version = "0.1.0"
+dependencies = [
+ "olb-cell",
+ "olb-descriptor",
+ "olb-lattice",
+ "olb-testkit",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

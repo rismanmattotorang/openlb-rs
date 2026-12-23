@@ -2,8 +2,14 @@
 // Ported from OpenLB:
 //   Copyright (C) 2008 Orestis Malaspinas, Andrea Parmigiani, Jonas Latt
 //   Copyright (C) 2022 Nando Suntoyo, Adrian Kummerlaender
-//! Lattices that drive each other.
+//! Lattices that drive each other, and bodies in a flow.
 #![forbid(unsafe_code)]
+
+mod bodies;
+mod two_phase;
+
+pub use bodies::{Ball, Bodies, Body, Brick, Disc, Motion, Shape};
+pub use two_phase::{FreeEnergy, FreeEnergySettings, Potential, ShanChen, ShanChenSettings};
 
 use olb_core::Float;
 use olb_descriptor::Descriptor;

@@ -13,10 +13,13 @@ mod super_lattice;
 pub use layout::{BlockSpec, LatticeSpec};
 pub use olb_kernels::{CompiledLattice, Kernels};
 pub use olb_platform_simd::{
-    Backend, BulkKernel, BulkKernels, GeneralisedNewtonian, Level, Model, SimdFloat,
+    Backend, BulkKernel, BulkKernels, GeneralisedNewtonian, Homogenised, Level, Model,
+    OrderParameter, ShanChenBgk, SimdFloat,
 };
 pub use statistics::Statistics;
-pub use super_lattice::{Coupled, DynamicsId, LatticeError, SuperLattice, couple};
+pub use super_lattice::{
+    Around, Coupled, DynamicsId, LatticeError, ScalarField, Site, SuperLattice, couple,
+};
 
 use olb_cell::{CellStatistic, LocalCell, Params};
 use olb_core::Float;

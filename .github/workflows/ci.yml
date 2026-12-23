@@ -20,7 +20,7 @@ jobs:
             target
           key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - run: cargo xtask gate --quick
-      - run: cargo test --release -p olb-case --test physics --test fluids -- --ignored
+      - run: cargo test --release -p olb-case -p olb-couplings -- --ignored
 
   # Rebuilds the reference from the pinned OpenLB commit and compares it with tests/golden.
   oracle:

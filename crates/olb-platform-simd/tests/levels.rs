@@ -45,6 +45,7 @@ fn run<K: Kernels<D>, R: SimdFloat, D: Descriptor>(b: Backend, n: usize, cuts: &
                     &[]
                 }
             }),
+            density: &[],
             velocity: &[],
             omega: &mut [],
             statistic: [&mut rho[from..to], &mut u_sqr[from..to]],
@@ -142,6 +143,7 @@ fn uneven_rows_are_refused() {
     let rows = Rows {
         pops: &mut pops,
         force: [&[]; 3],
+        density: &[],
         velocity: &[],
         omega: &mut [],
         statistic: [&mut [], &mut []],

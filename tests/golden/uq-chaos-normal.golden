@@ -1,0 +1,20 @@
+olb-golden 1
+unit uq/chaos/normal
+upstream 11b5b76e8c756623efbb815f796849f0f734ab60
+compiler gcc-15.1
+order 4 7
+input 1 3fe0000000000000 3fc999999999999a
+sample 3f41f7366724facc bfd00170dca99e9e
+sample 3f9f7ecba63d3c7c 3f9b49a4eab74700
+sample 3fcebc5b378f5f57 3fd1393e9129cd97
+sample 3fdd41d41d41d420 3fe0000000000000
+sample 3fcebc5b378f5f57 3fe76360b76b1935
+sample 3f9f7ecba63d3c7c 3fef25b2d8aa45c8
+sample 3f41f7366724faaa 3ff4005c372a67a8
+coefficient 3ff29f725dcbeb3d 0
+coefficient 3fb1e0bfb63466fb 1
+coefficient 3f6129adcda2ecc0 2
+coefficient 3f05f7e8b54b43f8 3
+coefficient 3ea516f3e13cea9c 4
+moments 3ff29f725dcbeb3d 3fb1e4defc684935
+eof

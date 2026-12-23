@@ -15,7 +15,9 @@ pub mod collision;
 pub mod equilibrium;
 pub mod fast;
 pub mod momenta;
+pub mod porous;
 pub mod rheology;
+pub mod two_phase;
 
 pub use admissible::{Admitted, admit};
 pub use advection_diffusion::Transport;

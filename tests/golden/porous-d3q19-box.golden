@@ -1,0 +1,29 @@
+olb-golden 1
+unit porous/d3q19/box
+upstream 11b5b76e8c756623efbb815f796849f0f734ab60
+compiler gcc-15.1
+dq 3 19
+size 8 7 6
+omega 3ff4cccccccccccd
+step 0 20f2b4fc425d147d
+step 1 c7ee05e5bb483ee6
+step 2 be875df58c4f5e46
+step 3 520b9c8a95952ece
+step 4 6a0b84e783ae2cd3
+step 5 9cb5b2895c091d98
+step 6 5c62f4d714b3048b
+step 7 d18ec6ef7675f5bc
+step 8 3e96569dd173bf16
+step 9 3ad2f0e06073f2a9
+step 10 c3e81721257b1859
+step 11 96ec1c3206c3596a
+step 12 441302bdd9585389
+step 13 f0781ca743e3c4b4
+step 14 179680706d96adf0
+step 15 e1b283d70e08690b
+step 16 14769648bbf511e6
+step 17 5200b720d088e56b
+step 18 f37f4de4f487ea8c
+step 19 94f05585a3d7317f
+step 20 9a8dfb19fcf6c8b0
+eof

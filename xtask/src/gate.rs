@@ -45,6 +45,8 @@ pub fn run_all(quick: bool) -> Res {
                 "--release",
                 "-p",
                 "olb-case",
+                "-p",
+                "olb-couplings",
                 "--",
                 "--ignored",
             ])

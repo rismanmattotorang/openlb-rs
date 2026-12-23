@@ -161,6 +161,14 @@ The following were found in Phase 2.
 | F34 | A network inside the collision costs far more than the collision: on one core a step with 97 weights took 40 times as long as with the Smagorinsky model | stated in Section 7.2; evaluating rows instead of cells is the way to a usable speed | `olb-ml`: `tests/guard.rs` |
 | F35 | An independent review of Phase 5 found 18 defects. The worst: a data set recorded values that the case had rounded away, because `1` in a file was taken for a whole number; a start from a prediction changed runs that do not end at a steady state; the start of a driven flow was too fast by half a force, and cells of bounce-back walls held a fluid at rest instead of what the flow sends into them | values are rounded only where the case takes whole numbers, and then recorded so; a start needs `run.residual`; the start has the half force, and bounce-back cells hold the reflected populations | `olb-data`, `olb-ml`: tests |
 
+The following were found in Phase 6.
+
+| # | Finding | Consequence | Where |
+|---|---|---|---|
+| F36 | Upstream's drag on small particles is implicit, but gravity is added outside of it. By the formula, a particle then sinks too fast by `g Δt`, which matters when its response time is of the order of a time step | gravity is part of the implicit step; without gravity the paths equal OpenLB bitwise | `olb-particles` |
+| F37 | A droplet reaches its contact angle slowly: after 40,000 steps one that started at 90° stood at 49° to 52° on its way to 45°. A test that stops early measures the start | the test starts 10° off and allows 4°; the largest error was 3.3°, at 120° | `olb-couplings`: `tests/droplets.rs` |
+| F38 | A body in a periodic channel drives a flow around the period, and its velocity comes out 1.6 times that of an endless channel | such tests close the ends | `olb-couplings`: `tests/bodies.rs` |
+
 The paper still describes the design of v1.0. Where the two differ, this section is right; F3 to F6 qualify the statements of Theorems 7 and 8 there.
 
 ---
@@ -172,7 +180,7 @@ The paper still describes the design of v1.0. Where the two differ, this section
 ```
  L6  Frontends        studio (Tauri 2 + React + Nivo + vtk.js) · olb-tui (Ratatui) · olb-viz (egui + wgpu)
  L5  Control plane    olb-serve (axum: REST, WebSocket) · olb-agent (MCP) · olb-cli
- L4  Intelligence     olb-ml (FieldModel, learned closure, guard) · olb-data · olb-ad · olb-opt
+ L4  Intelligence     olb-ml (FieldModel, learned closure, guard) · olb-data · olb-ad · olb-opt · olb-uq
  L3  Domain packs     olb-bio (healthcare) · olb-cosmo (beauty and cosmetics)
  L2  Simulation       olb-case · olb-geometry · olb-boundary · olb-couplings · olb-particles · olb-functors · olb-io
  L1  Lattice engine   olb-lattice · olb-comm · olb-codegen · olb-kernels · olb-platform-{cpu,simd,wgpu,cuda,ffi}
@@ -183,7 +191,7 @@ A crate may depend only on crates in its own layer or below. `cargo xtask check-
 
 ### 4.2 Workspace
 
-Implemented in Phases 0 to 5: `olb-core`, `olb-descriptor`, `olb-cell`, `olb-vmem`, `olb-codegen`, `olb-kernels`, `olb-platform-simd`, `olb-field`, `olb-dynamics`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`, `olb-serve`, `olb-agent`, `olb-tui`, `olb-comm`, `olb-couplings`, `olb-bio`, `olb-cosmo`, `olb-ad`, `olb-opt`, `olb-data`, `olb-ml`, plus `olb-testkit` (golden files and random numbers for tests; a dev-dependency only). The rest is planned.
+Implemented in Phases 0 to 6: `olb-core`, `olb-descriptor`, `olb-cell`, `olb-vmem`, `olb-codegen`, `olb-kernels`, `olb-platform-simd`, `olb-field`, `olb-dynamics`, `olb-geometry`, `olb-lattice`, `olb-boundary`, `olb-functors`, `olb-io`, `olb-case`, `olb-cli`, `olb-serve`, `olb-agent`, `olb-tui`, `olb-comm`, `olb-couplings`, `olb-bio`, `olb-cosmo`, `olb-ad`, `olb-opt`, `olb-data`, `olb-ml`, `olb-uq`, `olb-particles`, plus `olb-testkit` (golden files and random numbers for tests; a dev-dependency only). The rest is planned.
 
 ```
 openlb-rs/
@@ -205,12 +213,13 @@ openlb-rs/
 │  ├─ olb-comm           Communicator trait: one process, threads, MPI (feature `mpi`, rsmpi)
 │  ├─ olb-geometry       indicators, STL, voxel masks, cuboid decomposition, load balancer
 │  ├─ olb-boundary       boundary operators
-│  ├─ olb-couplings      buoyancy; planned: multiphase, reaction, electrochemistry
-│  ├─ olb-particles      sub-grid and resolved particles
+│  ├─ olb-couplings      buoyancy, two-phase models, rigid bodies; planned: reaction, electrochemistry
+│  ├─ olb-particles      small particles carried by a flow
 │  ├─ olb-functors       field expressions, error norms, statistics
 │  ├─ olb-io             VTI, Zarr v3, NIfTI, checkpoints; planned: HDF5
 │  ├─ olb-case           typed case model and builder, pre-flight validation
 │  ├─ olb-ad, olb-opt    differentiation and optimisation
+│  ├─ olb-uq             uncertainty by polynomial chaos
 │  ├─ olb-ml             FieldModel trait, POD, network, learned closure, verification
 │  ├─ olb-data           dataset writers, provenance, manifests
 │  ├─ olb-bio, olb-cosmo domain packs
@@ -401,6 +410,8 @@ The trait takes the parameters of a case and returns its steady flow. `Pod` impl
 
 **Gradients** (`olb-ad`, `olb-opt`). `Dual` differentiates a whole simulation forward through the plain kernels. `Adjoint` runs the traced collision backwards, with the states recomputed from a bounded number of checkpoints, and gives the gradient with respect to relaxation frequency, magic parameter, Smagorinsky constant and force at the cost of a few runs. It covers periodic domains with full-way bounce-back walls in one block. `Lbfgs` minimises within bounds.
 
+**Uncertainty** (`olb-uq`). `Chaos` turns uniform and normal inputs into a list of runs at the points of a Gauss rule; `Expansion` gives mean, deviation and the share of every input for single numbers or whole fields, and the result for other inputs without a run. The number of runs grows as a power of the number of inputs, so it is meant for up to about four.
+
 ### 7.3 Agent tools (`olb-agent`, `olb mcp`)
 
 The Model Context Protocol over standard input and output, one JSON message per line. The server is written by hand: it needs three requests (`initialize`, `tools/list`, `tools/call`), and `rmcp` would bring an asynchronous runtime and macros for them.
@@ -513,7 +524,7 @@ Each pack ships cases, parameter libraries, functors and report templates; it ad
 
 | Crate | Version | Licence | Role |
 |---|---|---|---|
-| rayon | 1.12 | MIT/Apache-2.0 | block parallelism (`olb-lattice`) |
+| rayon | 1.12 | MIT/Apache-2.0 | block parallelism (`olb-lattice`), particles (`olb-particles`) |
 | serde | 1.0 | MIT/Apache-2.0 | case files (`olb-case`) |
 | toml | 1.2 | MIT/Apache-2.0 | case files (`olb-case`) |
 | thiserror | 2.0 | MIT/Apache-2.0 | error types |
@@ -669,7 +680,7 @@ Phases are ordered by dependency and closed by gates, not by dates. The week est
 | 3 Control plane | `olb-serve`, `olb-agent`, `olb-tui`, Studio; WGSL emitter validated without a GPU | **G3**, below | **implemented** |
 | 4 Production core | generalised Newtonian fluids, advection–diffusion and heat, STL and mask geometry, MPI, first `olb-bio` and `olb-cosmo` cases, Zarr | **G4**, below | **implemented** |
 | 5 Intelligence | `olb-ad`, `olb-data`, `olb-ml` with guard, `olb-opt`, Smiley Core language plane | **G5**, below | **implemented** |
-| 6 Breadth | multiphase, free surface, particles, FSI, refinement, uncertainty; packs complete | **G6** remaining H, B, C cases pass | next |
+| 6 Breadth | multiphase, free surface, particles, FSI, refinement, uncertainty; packs complete | **G6**, below | in progress |
 | 7 Scale | multi-node scaling | **G7** scaling within 5 % of OpenLB; needs a cluster | deferred |
 | 8 Research | StableHLO emitter, Smiley Core field plane | per item | |
 | GPU track | wgpu backend, CUDA native, HIP and SYCL through FFI, native viewer | T1′ across backends; ≥ 0.8× OpenLB CUDA f32 through wgpu, ≥ 0.95× native; needs hardware (O4) | deferred |
@@ -765,7 +776,26 @@ Two of the four instruction sets have run: AVX2 on the reference machine and NEO
 
 **Open.** No real language model has used `olb ask`: none was running on the reference machine. All flows of the tests are two-dimensional and steady. The closure has learned from the Smagorinsky model and not from resolved turbulence, so it shows the mechanism and no gain. The adjoint knows no openings or curved walls. `Flow` and `Frame` carry whole fields as plain numbers in SI units; the unit types of D15 cover single quantities only.
 
-### 13.8 GPU track
+### 13.8 Gate G6
+
+| Criterion | State | Evidence |
+|---|---|---|
+| Shan–Chen with two potentials and the free-energy model of two fluids equal OpenLB bitwise over 20 steps, 2-D and 3-D, on any blocks (T1) | done | `olb-couplings`: `tests/phases.rs` |
+| C9 pressure in a droplet within 3 % of Young and Laplace; densities of liquid and vapour within 2 % of Maxwell's rule near the critical point | done | `olb-couplings`: `tests/droplets.rs` |
+| C9, B3 contact angles from 45° to 120° within 4° | done | same |
+| B2 a droplet in slow shear against Taylor's theory | done | same |
+| Porous and moving solids (homogenised method) equal OpenLB bitwise, 2-D and 3-D (T1) | done | `olb-couplings`: `tests/porous.rs` |
+| C11 Darcy's law to nine digits for three viscosities | done | `olb-couplings`: `tests/bodies.rs` |
+| Rigid bodies: torque of a turning disc within 4 %, velocity of a sinking disc within 5 % of the exact solutions (measured: 2.2 % and 2.0 %) | done | same |
+| Paths of small particles equal OpenLB bitwise (T1); settling velocities; H5 in its simplest form, deposition in a channel within 0.01 of the exact share | done | `olb-particles`: `tests/particles.rs` |
+| Polynomial chaos equals OpenLB to rounding (T2); mean and deviation of a decaying vortex with uncertain viscosity within 1 % | done | `olb-uq`: `tests/chaos.rs` |
+| Refinement: a finer grid in a part of the domain | open | |
+| Free surface | open | |
+| H1 aorta, H2 aneurysm, H3 FDA nozzle, H5 in an airway, B4 power number, B6 T-junction | open | |
+
+**Open.** The two-phase models, bodies, particles and uncertainty are offered by the library; case files cannot describe them yet. Bodies need a lattice in one process and do not touch each other. Particles do not act on the flow.
+
+### 13.9 GPU track
 
 | Packet | Content | Done when |
 |---|---|---|

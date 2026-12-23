@@ -108,6 +108,15 @@ impl<R: Float, D: Descriptor> Block<R, D> {
         !self.kind.is_empty()
     }
 
+    /// Make room for a force and a velocity on every cell.
+    pub fn prepare_fields(&mut self) {
+        let n = self.kind.len();
+        for axis in &mut self.force[..D::D] {
+            axis.resize(n, R::zero());
+        }
+        self.velocity.resize(n, [R::zero(); 3]);
+    }
+
     /// Group the core cells by the code path that collides them.
     pub fn schedule(&mut self) {
         self.runs.clear();
@@ -208,6 +217,7 @@ impl<R: Float, D: Descriptor> Block<R, D> {
                     force: std::array::from_fn(|d| {
                         self.force[d].get(cell..cell + n).unwrap_or(&[])
                     }),
+                    density: self.density.get(cell..cell + n).unwrap_or(&[]),
                     velocity: self.velocity.get(cell..cell + n).unwrap_or(&[]),
                     omega: self.omega.get_mut(cell..cell + n).unwrap_or_default(),
                     statistic,

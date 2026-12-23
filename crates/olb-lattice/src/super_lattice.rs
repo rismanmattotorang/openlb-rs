@@ -51,6 +51,9 @@ pub enum LatticeError {
     /// Too many distinct boundary dynamics.
     #[error("more than {} registered dynamics", u16::MAX - CUSTOM)]
     TooManyDynamics,
+    /// A model does not exist for a lattice.
+    #[error("{0} does not exist on {1}")]
+    Unsupported(&'static str, &'static str),
 }
 
 /// One value to copy into a halo before streaming: population, target and source. The source
@@ -897,15 +900,245 @@ impl<R: Float, D: Descriptor> Coupled<'_, R, D> {
     pub fn rho_u(&self) -> (R, [R; 3]) {
         self.block.rho_u(self.cell, self.bulk, self.table)
     }
+    /// Populations of the cell.
+    pub fn populations(&self) -> D::Pops<R> {
+        self.block.pops(self.cell)
+    }
     /// Change the body force.
     pub fn set_force(&mut self, force: [R; 3]) {
         for (axis, v) in self.block.force.iter_mut().zip(force).take(D::D) {
             axis[self.cell] = v;
         }
     }
+    /// Everything that the collision of the cell reads.
+    pub fn local(&self) -> LocalCell<R, D> {
+        self.block.local(self.cell)
+    }
+    /// Change the prescribed density, or the porosity for a model that has one.
+    pub fn set_density(&mut self, rho: R) {
+        self.block.density[self.cell] = rho;
+    }
     /// Change the prescribed velocity.
     pub fn set_velocity(&mut self, u: [R; 3]) {
         self.block.velocity[self.cell] = u;
+    }
+}
+
+/// One number for every cell of a lattice, halos included. It belongs to the lattice that
+/// made it and to all others with the same grid and distribution.
+pub struct ScalarField<R> {
+    plan: CellPlan,
+    layouts: Vec<Layout>,
+    values: Vec<Vec<R>>,
+}
+
+/// The numbers of a field around a cell.
+#[derive(Clone, Copy)]
+pub struct Around<'a, R> {
+    values: &'a [R],
+    layout: &'a Layout,
+    cell: usize,
+}
+
+impl<R: Copy> Around<'_, R> {
+    /// The number of the cell itself.
+    pub fn own(&self) -> R {
+        self.values[self.cell]
+    }
+    /// The number at an offset of at most the width of the halo.
+    pub fn at(&self, offset: [i8; 3]) -> R {
+        let d = self.layout.distance(offset.map(i32::from));
+        self.values[(self.cell as isize + d) as usize]
+    }
+}
+
+impl<R: Float> ScalarField<R> {
+    fn around<const N: usize>(fields: [&Self; N], block: usize, cell: usize) -> [Around<'_, R>; N] {
+        fields.map(|f| Around {
+            values: &f.values[block],
+            layout: &f.layouts[block],
+            cell,
+        })
+    }
+
+    /// The number of a cell that is stored here.
+    pub fn get(&self, r: [i32; 3]) -> Option<R> {
+        let mut blocks = self.layouts.iter().zip(&self.values);
+        let (layout, values) = blocks.find(|(l, _)| l.is_core(r))?;
+        values.get(layout.index(r)?).copied()
+    }
+}
+
+impl<R: Float, D: Descriptor> SuperLattice<R, D> {
+    /// A field of zeros. Cells outside the grid keep the zero for ever.
+    pub fn scalar_field(&self) -> ScalarField<R> {
+        let size = |b: &Block<R, D>| vec![R::zero(); b.kind.len()];
+        ScalarField {
+            plan: self.plan_cells(|_| None),
+            layouts: self.blocks.iter().map(|b| b.layout).collect(),
+            values: self.blocks.iter().map(size).collect(),
+        }
+    }
+
+    fn same_grid(&self, field: &ScalarField<R>) -> Result<(), LatticeError> {
+        let fits = |(b, f): (&Block<R, D>, &Layout)| b.layout.spec == f.spec;
+        let count = self.blocks.len() == field.layouts.len();
+        let stored = |(b, v): (&Block<R, D>, &Vec<R>)| b.kind.len() == v.len();
+        if count
+            && self.blocks.iter().zip(&field.layouts).all(fits)
+            && self.blocks.iter().zip(&field.values).all(stored)
+        {
+            Ok(())
+        } else {
+            Err(LatticeError::Tiling)
+        }
+    }
+
+    /// Compute a field from every cell and from other fields around it, then fill the halos.
+    /// It covers solid cells and cells without dynamics too.
+    pub fn measure<const N: usize>(
+        &self,
+        out: &mut ScalarField<R>,
+        reads: [&ScalarField<R>; N],
+        f: impl Fn(&Site<'_, R, D>, [Around<'_, R>; N]) -> R + Sync,
+    ) -> Result<(), LatticeError> {
+        self.same_grid(out)?;
+        reads.iter().try_for_each(|r| self.same_grid(r))?;
+        let blocks = self.blocks.par_iter().zip(&mut out.values).enumerate();
+        blocks
+            .filter(|(_, (b, _))| b.is_local())
+            .for_each(|(k, (block, values))| {
+                for r in block.layout.positions(false) {
+                    let Some(cell) = block.layout.index(r) else {
+                        continue;
+                    };
+                    let site = Site {
+                        lattice: self,
+                        block,
+                        cell,
+                        position: r,
+                    };
+                    values[cell] = f(&site, ScalarField::around(reads, k, cell));
+                }
+            });
+        let (plan, values) = (&out.plan, &out.values);
+        let incoming = self.swap(&plan.traffic, 1, |&(block, cell), bytes| {
+            values[block][cell].write_le(bytes);
+        });
+        let read = |p: &PullCell| {
+            if self.blocks[p.block].is_local() {
+                values[p.block][p.source]
+            } else {
+                incoming[self.rank_of[p.block]][p.source]
+            }
+        };
+        let halos: Vec<Vec<R>> = (plan.pulls.iter())
+            .map(|c| c.iter().map(read).collect())
+            .collect();
+        for ((values, pulls), halo) in out.values.iter_mut().zip(&plan.pulls).zip(halos) {
+            for (p, v) in pulls.iter().zip(halo) {
+                values[p.target] = v;
+            }
+        }
+        Ok(())
+    }
+
+    /// Change every cell with dynamics, with a view of fields around it.
+    pub fn update<const N: usize>(
+        &mut self,
+        reads: [&ScalarField<R>; N],
+        f: impl Fn(&mut Coupled<'_, R, D>, [Around<'_, R>; N]) + Sync,
+    ) -> Result<(), LatticeError> {
+        reads.iter().try_for_each(|r| self.same_grid(r))?;
+        let (bulk, table) = (&*self.bulk, &self.table);
+        let blocks = self.blocks.par_iter_mut().enumerate();
+        blocks.filter(|(_, b)| b.is_local()).for_each(|(k, block)| {
+            block.prepare_fields();
+            for r in block.layout.positions(false) {
+                let Some(cell) = block.layout.index(r) else {
+                    continue;
+                };
+                if block.kind[cell] != NONE {
+                    let around = ScalarField::around(reads, k, cell);
+                    let mut one = Coupled {
+                        block: &mut *block,
+                        bulk,
+                        table,
+                        cell,
+                    };
+                    f(&mut one, around);
+                }
+            }
+        });
+        // only operators look at the fields of a halo
+        if self.blocks.iter().any(|b| !b.operators.is_empty()) {
+            self.exchange_fields();
+        }
+        Ok(())
+    }
+}
+
+impl<R: Float, D: Descriptor> SuperLattice<R, D> {
+    /// Change single cells, one after the other. The function gets the number of the cell in
+    /// the list too. Cells that are not held here or do not have the bulk dynamics are left
+    /// out. The fields of halos stay as they are; so this is not for cells next to operators.
+    pub fn change(
+        &mut self,
+        cells: impl IntoIterator<Item = [i32; 3]>,
+        mut f: impl FnMut(&mut Coupled<'_, R, D>, usize),
+    ) {
+        for b in self.blocks.iter_mut().filter(|b| b.is_local()) {
+            b.prepare_fields();
+            b.density.resize(b.kind.len(), R::one());
+        }
+        for (k, r) in cells.into_iter().enumerate() {
+            let Some((b, cell)) = self.locate(r) else {
+                continue;
+            };
+            let block = &mut self.blocks[b];
+            if block.kind[cell] == DynamicsId::BULK.0 {
+                let mut one = Coupled {
+                    block,
+                    bulk: &*self.bulk,
+                    table: &self.table,
+                    cell,
+                };
+                f(&mut one, k);
+            }
+        }
+    }
+}
+
+/// A cell that is only read.
+pub struct Site<'a, R: Float, D: Descriptor> {
+    lattice: &'a SuperLattice<R, D>,
+    block: &'a Block<R, D>,
+    cell: usize,
+    position: [i32; 3],
+}
+
+impl<R: Float, D: Descriptor> Site<'_, R, D> {
+    /// Populations of the cell.
+    pub fn populations(&self) -> D::Pops<R> {
+        self.block.pops(self.cell)
+    }
+    /// Density and velocity as defined by the dynamics of the cell.
+    pub fn rho_u(&self) -> (R, [R; 3]) {
+        let l = self.lattice;
+        self.block.rho_u(self.cell, &*l.bulk, &l.table)
+    }
+    /// Its dynamics. `None` for a cell that has none.
+    pub fn dynamics(&self) -> Option<DynamicsId> {
+        let kind = self.block.kind[self.cell];
+        (kind != NONE).then_some(DynamicsId(kind))
+    }
+    /// Does a fluid flow here? Solid cells and cells without dynamics say no.
+    pub fn is_fluid(&self) -> bool {
+        !matches!(self.block.kind[self.cell], NONE | BOUNCE_BACK)
+    }
+    /// Its place in the global grid.
+    pub fn position(&self) -> [i32; 3] {
+        self.position
     }
 }
 
@@ -924,18 +1157,11 @@ pub fn couple<R: Float, A: Descriptor, B: Descriptor>(
     if a.rank_of != b.rank_of {
         return Err(LatticeError::Distribution);
     }
-    fn prepare<R: Float, D: Descriptor>(block: &mut Block<R, D>) {
-        let n = block.kind.len();
-        for axis in &mut block.force[..D::D] {
-            axis.resize(n, R::zero());
-        }
-        block.velocity.resize(n, [R::zero(); 3]);
-    }
     let (bulk_a, table_a, bulk_b, table_b) = (&*a.bulk, &a.table, &*b.bulk, &b.table);
     let pairs = a.blocks.par_iter_mut().zip(&mut b.blocks);
     pairs.filter(|(x, _)| x.is_local()).for_each(|(x, y)| {
-        prepare(x);
-        prepare(y);
+        x.prepare_fields();
+        y.prepare_fields();
         // equal specifications give equal layouts
         for r in x.layout.positions(false).collect::<Vec<_>>() {
             let Some(cell) = x.layout.index(r) else {

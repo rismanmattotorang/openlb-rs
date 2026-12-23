@@ -123,6 +123,36 @@ const PROGRAMS: &[Program] = &[
         defines: &["-DORACLE_DIM=3"],
     },
     Program {
+        name: "phases2",
+        source: "phases.cpp",
+        opt: &["-O1"],
+        defines: &["-DORACLE_DIM=2"],
+    },
+    Program {
+        name: "phases3",
+        source: "phases.cpp",
+        opt: &["-O1"],
+        defines: &["-DORACLE_DIM=3"],
+    },
+    Program {
+        name: "particles",
+        source: "particles.cpp",
+        opt: &["-O1"],
+        defines: &[],
+    },
+    Program {
+        name: "uq",
+        source: "uq.cpp",
+        opt: &["-O1"],
+        defines: &[],
+    },
+    Program {
+        name: "porous",
+        source: "porous.cpp",
+        opt: &["-O1"],
+        defines: &[],
+    },
+    Program {
         name: "bench_p1",
         source: "bench_p1.cpp",
         opt: &["-O3", "-march=native"],

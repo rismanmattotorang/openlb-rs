@@ -10,6 +10,8 @@ use olb_cell::{Cell, CellStatistic, LocalCell, Params};
 use olb_core::Float;
 use olb_descriptor::{D2Q9, D3Q15, D3Q19, D3Q27, Descriptor, NavierStokes};
 use olb_dynamics::advection_diffusion::Transport;
+use olb_dynamics::porous::{homogenised, homogenised_rho_u};
+use olb_dynamics::two_phase;
 use olb_dynamics::{
     Bgk, Bulk, Collision, ConstRhoBgk, ForcedTrt, Guo, Momenta, Rheology, Rlb, SmagorinskyBgk, Trt,
 };
@@ -125,6 +127,7 @@ pub fn one_by_one<R: Float, D: Descriptor>(
     for k in 0..n {
         let mut cell = LocalCell::<R, D>::new(D::pops(|i| rows.pops[i][k]));
         cell.force = rows.force.map(|f| f.get(k).copied().unwrap_or(R::zero()));
+        cell.density = rows.density.get(k).copied().unwrap_or(R::one());
         cell.velocity = rows.velocity.get(k).copied().unwrap_or([R::zero(); 3]);
         let stat = f(&mut cell, rows.omega.get_mut(k).unwrap_or(&mut unused));
         for (row, &v) in rows.pops.iter_mut().zip(cell.pops.as_ref()) {
@@ -191,5 +194,66 @@ impl<R: Float, D: Descriptor> BulkKernel<R, D> for Transport {
     /// A scalar has no stress.
     fn stress(&self, _: &LocalCell<R, D>) -> [R; 6] {
         [R::zero(); 6]
+    }
+}
+
+/// Collision of the pseudopotential model. A coupling sets the velocity and the force of
+/// every cell after each step.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ShanChenBgk;
+
+impl<R: Float, D: NavierStokes> BulkKernel<R, D> for ShanChenBgk {
+    fn collide(&self, _: Backend, rows: Rows<'_, '_, R>, params: &Params<R>) {
+        one_by_one::<R, D>(rows, |c, _| two_phase::shan_chen(c, params.omega));
+    }
+    /// The velocity is that of the mass flow, with half of the force.
+    fn rho_u(&self, cell: &LocalCell<R, D>) -> (R, [R; 3]) {
+        Guo::<Bgk>::rho_u::<D, _, _>(Bulk, cell)
+    }
+    fn stress(&self, cell: &LocalCell<R, D>) -> [R; 6] {
+        Guo::<Bgk>::stress::<D, _, _>(Bulk, cell)
+    }
+}
+
+/// Collision of the order parameter of the free-energy model. Every cell carries the velocity
+/// of the flow, and in the first component of its force the chemical potential.
+#[derive(Clone, Copy, Debug)]
+pub struct OrderParameter<R> {
+    /// Mobility over `1/ω − 1/2`.
+    pub mobility: R,
+}
+
+impl<R: Float, D: NavierStokes> BulkKernel<R, D> for OrderParameter<R> {
+    fn collide(&self, _: Backend, rows: Rows<'_, '_, R>, params: &Params<R>) {
+        one_by_one::<R, D>(rows, |c, _| {
+            two_phase::order_parameter(c, params.omega, self.mobility, c.force[0])
+        });
+    }
+    fn rho_u(&self, cell: &LocalCell<R, D>) -> (R, [R; 3]) {
+        (Momenta::<R, D>::rho(&Bulk, cell), cell.velocity())
+    }
+    /// A scalar has no stress.
+    fn stress(&self, _: &LocalCell<R, D>) -> [R; 6] {
+        [R::zero(); 6]
+    }
+}
+
+/// BGK with porous and moving solids. The density of a cell is its porosity, the velocity that
+/// of the solid in it. Cells where neither was set are fluid.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Homogenised;
+
+impl<R: Float, D: NavierStokes> BulkKernel<R, D> for Homogenised {
+    fn collide(&self, _: Backend, rows: Rows<'_, '_, R>, params: &Params<R>) {
+        one_by_one::<R, D>(rows, |c, _| {
+            let porosity = c.density;
+            homogenised(c, params.omega, porosity)
+        });
+    }
+    fn rho_u(&self, cell: &LocalCell<R, D>) -> (R, [R; 3]) {
+        homogenised_rho_u(cell, cell.density)
+    }
+    fn stress(&self, cell: &LocalCell<R, D>) -> [R; 6] {
+        Bgk::stress::<D, _, _>(Bulk, cell)
     }
 }

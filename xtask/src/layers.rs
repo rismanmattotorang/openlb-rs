@@ -46,7 +46,7 @@ const LAYERS: &[(u8, &[&str])] = &[
         ],
     ),
     (3, &["olb-bio", "olb-cosmo"]),
-    (4, &["olb-ml", "olb-data", "olb-ad", "olb-opt"]),
+    (4, &["olb-ml", "olb-data", "olb-ad", "olb-opt", "olb-uq"]),
     (5, &["olb-serve", "olb-agent", "olb-cli"]),
     (6, &["olb-tui", "olb-viz"]),
 ];
