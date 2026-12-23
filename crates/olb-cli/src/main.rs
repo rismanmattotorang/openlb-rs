@@ -459,6 +459,10 @@ fn main_or_error() -> Result<(), Box<dyn Error>> {
                 };
                 let case = read(&case, resolution)?;
                 let check = case.check()?;
+                // before the run and not after it: hours may lie between
+                if let Some(dir) = &output {
+                    std::fs::create_dir_all(dir)?;
+                }
                 if !quiet {
                     println!("{}: {}", case.name(), case.description());
                     println!("{check}\n");
