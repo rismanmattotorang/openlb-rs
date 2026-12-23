@@ -9,6 +9,8 @@
 
 /apps/studio/node_modules/
 /apps/studio/dist/
+/apps/gui/target/
+/apps/gui/dist/
 
 # surfaces that belong to OpenLB
 /cases/**/*.stl

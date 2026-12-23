@@ -64,6 +64,7 @@ fn read(
             Some("css") => "text/css",
             Some("svg") => "image/svg+xml",
             Some("woff2") => "font/woff2",
+            Some("wasm") => "application/wasm",
             Some("json") => "application/json",
             _ => "application/octet-stream",
         };

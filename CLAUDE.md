@@ -10,6 +10,7 @@ openlb-rs is a Rust port of the OpenLB lattice Boltzmann framework, maintained b
 | `crates/olb-*` | the workspace (layers L0–L5, `SPECS.md` §4) | a crate depends only on its own layer or below |
 | `xtask/`, `oracle/` | automation; C++ programs that record golden data from OpenLB | recorders use unmodified OpenLB |
 | `docs/` | agent strategy, benchmarks | every number names its command |
+| `apps/gui` | graphical frontend in Rust for desktop and browser: `olb-view`, `olb-render`, `olb-gui` | a workspace of its own; contract is `docs/gui/SPECS-GUI.md`; run `cargo xtask gate-gui` before a commit |
 | `apps/studio` | web frontend: React + Nivo; `npm ci && npm run build` | talks to `olb-serve` only; holds no simulation state |
 | `cases/` | ported examples and domain cases | one case per upstream example, same name |
 | `proofs/` | machine checks of the design propositions | must pass in CI |
@@ -29,6 +30,9 @@ cargo xtask bench P1             # A/B benchmark against OpenLB
 cargo xtask bench P2             # the same on 1, 2 and 4 MPI processes (needs MPI)
 cargo run --release --bin olb -- run cases/cavity2d.toml
 cargo run --release --bin olb -- serve --studio apps/studio/dist
+cargo xtask gate-gui             # format, clippy, tests of apps/gui, its page in headless Chrome
+cargo xtask web                  # build that page into apps/gui/dist
+cargo xtask app                  # macOS app with its Dock icon, apps/gui/target/openlb-rs.app
 cd paper && tectonic openlb-rs.tex
 ```
 

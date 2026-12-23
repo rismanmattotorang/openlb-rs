@@ -136,6 +136,151 @@ fn a_served_run_equals_a_direct_one() {
         f32::from_le_bytes(word(6)).is_nan(),
         "a wall has no velocity"
     );
+
+    // the whole picture has the numbers of the plane
+    let whole = s.client.bytes(&format!("/api/runs/{id}/frame")).unwrap();
+    assert_eq!(&whole[..4], b"OLBF");
+    let points = (w * h) as usize;
+    assert_eq!(whole.len(), 68 + 16 * points);
+    let real = |at: usize| f32::from_le_bytes(whole[at..at + 4].try_into().unwrap());
+    assert!(real(68).is_nan());
+    assert_eq!(real(68 + 4 * points + 12 * ((h / 2) * w) as usize), mid);
+    assert!(s.client.bytes("/api/runs/99/frame").is_err());
+    std::fs::remove_dir_all(&s.data).unwrap();
+}
+
+/// A tetrahedron as a binary STL file, in millimetres.
+fn tetrahedron() -> Vec<u8> {
+    let p = [
+        [0.0, 0.0, 0.0],
+        [400.0, 0.0, 0.0],
+        [0.0, 400.0, 0.0],
+        [0.0, 0.0, 400.0f32],
+    ];
+    let mut out = vec![0; 80];
+    out.extend(4u32.to_le_bytes());
+    for t in [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]] {
+        out.extend([0; 12]);
+        for v in t.iter().flat_map(|&k: &usize| p[k]) {
+            out.extend(v.to_le_bytes());
+        }
+        out.extend([0; 2]);
+    }
+    out
+}
+
+/// An uploaded surface can be used by its name only, and the preview shows its cells.
+#[test]
+fn a_surface_becomes_an_obstacle() {
+    let limits = Limits {
+        surfaces_gib: 1e-6,
+        ..Limits::default()
+    };
+    let dir = data("surface");
+    // a crash left it; it does not count
+    std::fs::create_dir_all(dir.join("surfaces")).unwrap();
+    std::fs::write(dir.join("surfaces/1-0.part"), [0; 2000]).unwrap();
+    let s = start(&dir, limits);
+    let stl = tetrahedron();
+    let up = |b: &[u8]| s.client.post_bytes("/api/surfaces", b);
+    let kept: Value = serde_json::from_slice(&up(&stl).unwrap()).unwrap();
+    assert_eq!(kept["triangles"], 4, "{kept}");
+    assert_eq!(kept["high"], json!([400.0, 400.0, 400.0]));
+    let name = kept["name"].as_str().unwrap().to_string();
+    // the same contents are the same file
+    let again: Value = serde_json::from_slice(&up(&stl).unwrap()).unwrap();
+    assert_eq!(kept, again);
+    assert!(up(b"no surface").is_err() && up(&stl[..100]).is_err());
+    // another header makes another file, for which there is no space; the limit is 1073 bytes
+    let mut other = stl.clone();
+    let mut refused = false;
+    for k in 0..4 {
+        other[0] = k + 1;
+        refused |= up(&other).is_err_and(|e| e.to_string().contains("limit"));
+    }
+    assert!(refused);
+
+    let case = |file: &str| {
+        format!(
+            r#"
+name = "tetrahedron"
+lattice = "D3Q19"
+[physics]
+length = 1.0
+velocity = 1.0
+viscosity = 0.1
+[numerics]
+resolution = 10
+relaxation_time = 0.6
+collision = "bgk"
+[domain]
+size = [1.0, 1.0, 1.0]
+[run]
+max_time = 0.02
+interval = 0.01
+[[obstacle]]
+shape = "stl"
+file = "{file}"
+unit = 0.001
+offset = [0.3, 0.3, 0.3]
+"#
+        )
+    };
+    let send = |text: &str| {
+        let body = json!({ "case": text }).to_string();
+        s.client.post_bytes("/api/preview", body.as_bytes())
+    };
+    let bytes = send(&case(&name)).unwrap();
+    assert_eq!(&bytes[..4], b"OLBG");
+    let size =
+        [8, 12, 16].map(|k| u32::from_le_bytes(bytes[k..k + 4].try_into().unwrap()) as usize);
+    let parts = &bytes[52..];
+    assert_eq!(parts.len(), size.iter().product::<usize>());
+    let solid = |part: u8| parts.iter().filter(|&&p| p == part).count();
+    // the walls around the box, and inside it the cells of the tetrahedron
+    let inner: usize = size.iter().map(|n| n - 2).product();
+    assert!(solid(1) < inner && solid(1) > inner * 9 / 10, "{size:?}");
+
+    // the run and its repetition find the surface again
+    let id = s.submit(&case(&name), json!({})).unwrap();
+    assert_eq!(s.finished(id)["status"], "finished");
+    let again = s.client.post(&format!("/api/runs/{id}/repeat"), &json!({}));
+    let again = s.finished(again.unwrap()["id"].as_u64().unwrap());
+    assert_eq!(again["provenance"]["identical"], true, "{again}");
+
+    // the same bits as a case that is a file and names a file beside it
+    let dir = s.data.join("direct");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("body.stl"), &stl).unwrap();
+    std::fs::write(dir.join("case.toml"), case("body.stl")).unwrap();
+    let direct = olb_case::Case::from_file(&dir.join("case.toml")).unwrap();
+    let options = olb_case::Options {
+        output: Some(dir.clone()),
+        ..Default::default()
+    };
+    direct.run(&options, &mut |_| ()).unwrap();
+    let served = s
+        .client
+        .bytes(&format!("/api/runs/{id}/files/tetrahedron.vti"));
+    let own = std::fs::read(dir.join("tetrahedron.vti")).unwrap();
+    assert!(
+        served.unwrap() == own,
+        "an uploaded surface gives another flow"
+    );
+
+    // no other name leads to a file
+    let secret = s.data.join("secret.stl");
+    std::fs::write(&secret, &stl).unwrap();
+    for bad in [
+        "secret.stl",
+        "../secret.stl",
+        secret.to_str().unwrap(),
+        &format!("../surfaces/{name}"),
+        &name.to_uppercase(),
+    ] {
+        let e = send(&case(bad)).unwrap_err().to_string();
+        assert!(e.contains("needs the file"), "{bad}: {e}");
+    }
     std::fs::remove_dir_all(&s.data).unwrap();
 }
 

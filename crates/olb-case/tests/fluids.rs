@@ -3,7 +3,7 @@
 //! published data (gates H4, H6, B1 and C7), and the files that a case may name.
 //! The `#[ignore]`d tests take a minute; `cargo xtask gate` runs them in release mode.
 
-use olb_case::{Case, Frame, Observer, Options, Report};
+use olb_case::{Case, Frame, Observer, Options, Part, Report};
 use olb_geometry::{Mask, Point};
 use std::path::{Path, PathBuf};
 
@@ -269,6 +269,59 @@ fn only_a_file_can_name_files() {
         std::fs::write(&path, TUBE.replace("scan", "link")).unwrap();
         let e = Case::from_file(&path).unwrap_err().to_string();
         assert!(e.contains("leads out"), "{e}");
+    }
+}
+
+/// The preview has the cells that the check counts, also when it is thinned out.
+#[test]
+fn a_preview_shows_the_cells() {
+    let text = include_str!("../../../cases/cylinder2d.toml");
+    let case = Case::from_toml(text).unwrap().with_resolution(10);
+    let (check, p) = (case.check().unwrap(), case.preview(1 << 24).unwrap());
+    let count = |p: &olb_case::Preview, part| p.parts.iter().filter(|&&q| q == part).count();
+    assert_eq!(p.size.iter().product::<usize>(), check.cells);
+    assert_eq!(p.parts.len(), check.cells);
+    assert_eq!(count(&p, Part::Fluid), check.fluid_cells);
+    assert!(count(&p, Part::Opening) > 0 && count(&p, Part::Wall) > 0);
+    assert!(count(&p, Part::Obstacle) > 0);
+
+    let thin = case.preview(check.cells / 3).unwrap();
+    assert_eq!(thin.size, p.size.map(|n| n.div_ceil(2)));
+    assert_eq!(thin.spacing, 2.0 * p.spacing);
+    for y in 0..thin.size[1] {
+        for x in 0..thin.size[0] {
+            let one = thin.parts[x + thin.size[0] * y];
+            assert_eq!(one, p.parts[2 * x + p.size[0] * 2 * y]);
+        }
+    }
+    let bytes = thin.to_bytes();
+    assert_eq!(
+        (&bytes[..4], bytes.len()),
+        (&b"OLBG"[..], 52 + thin.parts.len())
+    );
+}
+
+/// Each axis is where the format says: a box that lies at another place on each.
+#[test]
+fn a_preview_in_space_has_its_axes() {
+    let text = include_str!("../../../cases/cavity3d.toml").to_string()
+        + "\n[[obstacle]]\nshape = \"cuboid\"\norigin = [0.2, 0.4, 0.6]\nsize = [0.2, 0.1, 0.3]\n";
+    let case = Case::from_toml(&text).unwrap().with_resolution(20);
+    let p = case.preview(1 << 24).unwrap();
+    let [nx, ny, _] = p.size;
+    let mut sum = [0.0; 3];
+    let mut n = 0.0;
+    // a plain body acts like a wall; the walls of the box are its outermost cells
+    for (k, _) in (p.parts.iter().enumerate()).filter(|(_, q)| **q == Part::Wall) {
+        let at = [k % nx, k / nx % ny, k / (nx * ny)];
+        if (0..3).any(|d| at[d] == 0 || at[d] + 1 == p.size[d]) {
+            continue;
+        }
+        (0..3).for_each(|d| sum[d] += p.origin[d] + p.spacing * at[d] as f64);
+        n += 1.0;
+    }
+    for (s, middle) in sum.iter().zip([0.3, 0.45, 0.75]) {
+        assert!((s / n - middle).abs() < 0.03, "{:?}", sum.map(|s| s / n));
     }
 }
 

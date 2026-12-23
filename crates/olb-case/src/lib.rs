@@ -21,7 +21,7 @@ mod runner;
 pub use model::{Case, Rheology};
 pub use observe::{Frame, Observer, Quantity, Slice};
 pub use olb_functors::{ErrorNorms, Oscillation};
-pub use preflight::Preflight;
+pub use preflight::{Part, Preflight, Preview};
 pub use runner::{Flow, Force, Options, Progress, Report, StartReport};
 
 /// Why a case cannot run or did not finish.

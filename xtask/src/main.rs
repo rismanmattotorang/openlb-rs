@@ -4,6 +4,7 @@
 
 mod bench;
 mod gate;
+mod gui;
 mod layers;
 mod oracle;
 mod sh;
@@ -21,6 +22,9 @@ cargo xtask <command>
   bench P1 [[steps] N...]   cavity3d D3Q19 BGK, openlb-rs next to OpenLB SISD and SIMD
   bench P2 [[steps] N...]   the same box on 1, 2 and 4 MPI processes, next to OpenLB SIMD
   gate [--quick]            every check that must pass before a commit
+  gate-gui                  the same for apps/gui, and the test of its page in a browser
+  web                       build the page of apps/gui into apps/gui/dist
+  app                       build the macOS app into apps/gui/target/openlb-rs.app
 ";
 
 fn main() -> ExitCode {
@@ -35,6 +39,9 @@ fn main() -> ExitCode {
         ["proofs"] => sh::proofs(),
         ["bench", "P1", rest @ ..] => bench::p1(rest),
         ["bench", "P2", rest @ ..] => bench::p2(rest),
+        ["gate-gui"] => gui::gate(),
+        ["web"] => gui::web(),
+        ["app"] => gui::app(),
         ["gate"] => gate::run_all(false),
         ["gate", "--quick"] => gate::run_all(true),
         [] | ["help" | "--help" | "-h"] => {

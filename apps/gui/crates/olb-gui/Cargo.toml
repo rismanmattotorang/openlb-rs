@@ -1,0 +1,56 @@
+[package]
+name = "olb-gui"
+description = "Graphical frontend of openlb-rs for the desktop and the browser"
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+image.workspace = true
+olb-render.workspace = true
+olb-view.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+image = { workspace = true, features = ["png"] }
+olb-serve = { path = "../../../../crates/olb-serve" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob", "Document", "Element", "EventTarget", "File", "FileList", "Headers",
+    "HtmlAnchorElement", "HtmlElement", "HtmlInputElement", "Location", "Request",
+    "RequestInit", "Response", "Url", "Window", "console",
+] }
+
+[features]
+# clicks and pictures of the real window from a script, for tests by hand
+driver = ["gpui-kit/driver"]
+
+# drawing needs the main thread
+[[test]]
+name = "pictures"
+harness = false
+
+[dev-dependencies]
+image = { workspace = true, features = ["png"] }
+serde_json.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }

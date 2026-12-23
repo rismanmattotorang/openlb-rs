@@ -5,11 +5,14 @@
 //! |---|---|
 //! | `GET /api/cases`, `/api/cases/{name}` | offered case files |
 //! | `POST /api/check` `{case, resolution?}` | cost and warnings |
+//! | `POST /api/preview` `{case, resolution?}` | the geometry, see [`olb_case::Preview::to_bytes`] |
+//! | `POST /api/surfaces`, body: an STL file | its name for cases and its bounds |
 //! | `POST /api/runs` `{case, resolution?, parent?}` | the new run |
 //! | `GET /api/runs`, `/api/runs/{id}` | summaries |
 //! | `GET /api/runs/{id}/history` | progress samples |
 //! | `POST /api/runs/{id}/stop` | ends the run with a checkpoint |
 //! | `GET /api/runs/{id}/slice?quantity=speed&axis=2&index=0` | a plane of the flow, below |
+//! | `GET /api/runs/{id}/frame` | the whole picture, see [`olb_case::Frame::to_bytes`] |
 //! | `GET /api/runs/{id}/files/{name}` | `case.toml`, `<name>.vti`, `<name>.ckpt` |
 //! | `GET /api/events` | WebSocket with the progress of all runs |
 //!
@@ -22,9 +25,9 @@
 //! elsewhere cannot use it. Use an SSH tunnel for remote work.
 
 use crate::{Service, ServiceError, Studio};
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest as _, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -67,6 +70,9 @@ struct Plane {
     index: usize,
 }
 
+/// Largest surface that is accepted: five million triangles.
+const LARGEST_SURFACE: usize = 1 << 28;
+
 /// Checks at the same time. A check builds the geometry, which can keep a core busy for a
 /// while, and it goes on after its client has left.
 static CHECKS: Semaphore = Semaphore::const_new(2);
@@ -94,6 +100,23 @@ async fn check(State(s): State<Service>, Json(b): Json<Submission>) -> Answer<Js
         .await
         .map(Json)
 }
+async fn preview(State(s): State<Service>, Json(b): Json<Submission>) -> Answer<Response> {
+    let bytes = blocking(move || s.preview(&b.case, b.resolution)).await?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+async fn surface(State(s): State<Service>, r: Request) -> Response {
+    // one after the other, because each may be large
+    static ONE: Semaphore = Semaphore::const_new(1);
+    let _permit = ONE.acquire().await;
+    match Bytes::from_request(r, &()).await {
+        Ok(body) => keep(s, body).await.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+async fn keep(s: Service, body: Bytes) -> Answer<(StatusCode, Json<Value>)> {
+    let kept = blocking(move || s.keep_surface(&body)).await?;
+    Ok((StatusCode::CREATED, Json(kept)))
+}
 async fn submit(
     State(s): State<Service>,
     Json(b): Json<Submission>,
@@ -119,6 +142,15 @@ async fn history(State(s): State<Service>, Path(id): Path<u64>) -> Answer<Json<V
 }
 async fn stop(State(s): State<Service>, Path(id): Path<u64>) -> Answer<Json<Value>> {
     Ok(Json(s.stop(id)?.summary()))
+}
+
+async fn frame(State(s): State<Service>, Path(id): Path<u64>) -> Answer<Response> {
+    let frame = s.run(id)?.frame();
+    let frame = frame.ok_or_else(|| ServiceError::Missing("a picture of this run".into()))?;
+    // up to a quarter of a gigabyte to copy
+    let bytes = tokio::task::spawn_blocking(move || frame.to_bytes()).await;
+    let bytes = bytes.map_err(|_| ServiceError::Conflict("internal error".into()))?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
 
 async fn slice(
@@ -215,12 +247,18 @@ pub fn router(service: Service, studio: Studio) -> Router {
         .route("/api/cases", get(cases))
         .route("/api/cases/{name}", get(case))
         .route("/api/check", post(check))
+        .route("/api/preview", post(preview))
+        .route(
+            "/api/surfaces",
+            post(surface).layer(DefaultBodyLimit::max(LARGEST_SURFACE)),
+        )
         .route("/api/runs", get(runs).post(submit))
         .route("/api/runs/{id}", get(run))
         .route("/api/runs/{id}/history", get(history))
         .route("/api/runs/{id}/stop", post(stop))
         .route("/api/runs/{id}/repeat", post(repeat))
         .route("/api/runs/{id}/slice", get(slice))
+        .route("/api/runs/{id}/frame", get(frame))
         .route("/api/runs/{id}/files/{name}", get(file))
         .route("/api/events", get(events))
         .merge(crate::studio::router(studio))

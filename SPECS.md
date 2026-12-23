@@ -81,7 +81,7 @@ Removed from draft v0.1 because no source could be found: "51.2 TLUP/s on 12,288
 | G1 | High performance, hybrid C/C++ and Rust | ≥ 0.95× the OpenLB cell-update rate on the same device and precision at gate G3/G4; ≥ 80 % of the bandwidth roofline (Prop. 9) for D3Q19 BGK. The C/C++ components that are already optimal stay (Section 5.3). | `xtask bench`, P1–P3 |
 | G2 | Hardware accelerators | One model source runs on scalar CPU, SIMD CPU, wgpu (Vulkan, Metal, DX12, WebGPU), CUDA, and through FFI on HIP and SYCL. Cross-backend agreement within tolerance class T1′ (Section 12.2). | C14 |
 | G3 | Agentic AI and foundation models | Every capability is callable through one typed schema (MCP, HTTP, CLI). Language models are served locally by Smiley Core. Field models implement `FieldModel` and pass the admissibility guard (Prop. 16). | A1–A5, M1–M6 |
-| G4 | Admin and control panel | One control-plane API drives three frontends: Tauri 2 desktop and web (React, Nivo), and a Ratatui TUI. No frontend holds simulation state. | UI acceptance, Section 8 |
+| G4 | Admin and control panel | One control-plane API drives its frontends: one program in Rust for desktop and browser (GPUI), Studio in the browser (React, Nivo), and a Ratatui TUI. No frontend holds simulation state. | UI acceptance, Section 8 |
 | G5 | Visualisation | Interactive slices, isosurfaces, streamlines, volume rendering and surface fields (wall shear stress) at ≥ 30 frames/s on a 256³ field in the web view; zero-copy field access in the native view. | V1–V4 |
 | G6 | Reuse | Every adopted crate is listed with version, licence and role (Section 10); no dependency without an entry. | `cargo deny` |
 | G7 | Healthcare and cosmetics | Two domain packs with validated reference cases (Section 9) and a credibility evidence bundle per run. | H1–H6, B1–B6 |
@@ -185,7 +185,7 @@ The paper still describes the design of v1.0. Where the two differ, this section
 ### 4.1 Layers
 
 ```
- L6  Frontends        studio (Tauri 2 + React + Nivo + vtk.js) · olb-tui (Ratatui) · olb-viz (egui + wgpu)
+ L6  Frontends        studio (React + Nivo) · olb-tui (Ratatui) · olb-view, olb-render, olb-gui (GPUI + wgpu)
  L5  Control plane    olb-serve (axum: REST, WebSocket) · olb-agent (MCP) · olb-cli
  L4  Intelligence     olb-ml (FieldModel, learned closure, guard) · olb-data · olb-ad · olb-opt · olb-uq
  L3  Domain packs     olb-bio (healthcare) · olb-cosmo (beauty and cosmetics)
@@ -233,9 +233,9 @@ openlb-rs/
 │  ├─ olb-agent          MCP server: tools, budget, log; conversation with a local language model
 │  ├─ olb-serve          control-plane server (axum, tokio)
 │  ├─ olb-tui            terminal frontend (ratatui, crossterm)
-│  ├─ olb-viz            native viewer (eframe/egui + wgpu)
 │  └─ olb-cli            `olb` binary
-├─ apps/studio/          React 19 frontend (Nivo); planned: vtk.js, Tauri 2 shell
+├─ apps/gui/             graphical frontend for desktop and browser (GPUI); a workspace of its own
+├─ apps/studio/          React 19 frontend (Nivo)
 ├─ cases/                ported OpenLB examples and domain cases
 ├─ proofs/               machine checks for Section 3
 ├─ paper/                technical report (LaTeX, PDF)
@@ -449,10 +449,13 @@ One process owns the runs; `olb serve` starts it. Frontends are stateless client
 |---|---|
 | `GET /api/cases`, `GET /api/cases/{name}` | ready-made cases |
 | `POST /api/check` | what `olb check` prints |
+| `POST /api/preview` | the geometry of a case, one byte per cell (`Preview::to_bytes`); large grids are thinned out |
+| `POST /api/surfaces` | keeps an STL file of at most 256 MiB; the answer has its name for cases, made of its SHA-256, and its bounds |
 | `POST /api/runs` | starts a run from the text of a case, optionally with another resolution or the end of a `parent` run |
 | `GET /api/runs`, `GET /api/runs/{id}` | state, progress, report |
 | `GET /api/runs/{id}/history` | at most 2000 samples of the residual and the forces |
 | `GET /api/runs/{id}/slice` | one plane as `f32`: six words (width, height, planes, step, lowest, highest value), then the values; NaN is solid |
+| `GET /api/runs/{id}/frame` | the whole picture: size, step, time, place, then pressure and velocity as `f32` (`Frame::to_bytes`) |
 | `GET /api/runs/{id}/files/{name}` | fields, checkpoint, case |
 | `POST /api/runs/{id}/repeat` | starts a finished run again; `provenance.identical` of the new run says whether all files have the same bits |
 | `POST /api/runs/{id}/stop` | ends a run at the next step and writes its checkpoint |
@@ -468,27 +471,27 @@ One process owns the runs; `olb serve` starts it. Frontends are stateless client
 
 | Frontend | Stack | Purpose |
 |---|---|---|
-| Studio (`apps/studio`) | React 19, Nivo 0.99 (charts), TypeScript; planned: vtk.js 38 (3-D), Tauri 2.13 shell | case authoring, run control, charts, planes of the flow |
+| Studio (`apps/studio`) | React 19, Nivo 0.99 (charts), TypeScript | case authoring, run control, charts, planes of the flow; accessible to screen readers |
+| Desktop and browser (`apps/gui`) | GPUI 0.3 with GPUI Kit 1.1, wgpu 31 | set-up by form and text, geometry before the run, 3-D views, processor network, comparison, reports; specified in `docs/gui/SPECS-GUI.md` |
 | TUI (`olb-tui`) | Ratatui 0.30 | SSH sessions: run list, facts, residual, stop |
-| Native viewer (GPU track) | eframe/egui 0.38 + custom wgpu renderer | large local fields; shares the GPU device with the solver |
 
-`olb serve --studio apps/studio/dist` serves Studio to a browser, on the same machine or through a tunnel. A Tauri shell would show the same build in its own window; it adds no function and is left for later.
+`olb serve --studio apps/studio/dist` serves Studio to a browser, on the same machine or through a tunnel. `--studio apps/gui/dist` serves the browser version of `apps/gui` instead.
 
 **Nivo.** Nivo is adopted for dashboards (line, bar, heat map, scatter, parallel coordinates). It has had no release since May 2025; the server thins series to 2000 points, and Apache ECharts is the named fallback if Nivo becomes unmaintained.
 
 ### 8.3 Visualisation
 
-| Need | Web (Studio) | Native (`olb-viz`) |
+| Need | Studio | `apps/gui`, desktop and browser |
 |---|---|---|
-| Slices, isosurfaces, streamlines, volume rendering | vtk.js filters and mappers | WGSL passes: ray marching, GPU marching cubes, particle advection |
-| Surface fields (wall shear stress, deposition) | vtk.js polydata with scalar colouring | wgpu mesh pass |
-| Geometry set-up | vtk.js scene; three.js through react-three-fiber only for the lightweight set-up viewport if needed | egui gizmos |
-| Diagnostics and time series | Nivo | egui_plot; optional Rerun logging |
-| Hand-off | VTI/PVD and Zarr for ParaView | same |
+| Planes | canvas | canvas, with probe |
+| Volume, isosurfaces, streamlines | – | WGSL ray caster; geometry computed in `olb-view` |
+| Geometry set-up | – | cells of the solver before the run, STL upload |
+| Time series | Nivo | own plots, several runs |
+| Hand-off | VTI/PVD and Zarr for ParaView | same; opens VTI |
 
-Selection rationale: vtk.js is the only maintained browser library built for volumetric scientific data and it reads the VTI files `olb-io` writes; `react-vtk-js` is not used because it requires React 18. For native use, a wgpu renderer is the only option that reads solver buffers without a copy. deck.gl, regl, Bevy and kiss3d were evaluated and rejected (geospatial focus, unmaintained, engine overhead, insufficient features).
+One renderer in Rust serves both targets, so vtk.js and an egui viewer are no longer planned. Buffers of a solver on the GPU are not shared yet; that belongs to the GPU track.
 
-Field transport to the browser: the server keeps one thinned copy of the flow per run and sends single planes of it as `f32`. Studio paints them on a canvas. Full-resolution data stays in the VTI files.
+Field transport to the browser: the server keeps one thinned copy of the flow per run and sends single planes of it as `f32`. Studio paints them on a canvas. `apps/gui` takes the whole thinned copy (`/frame`) and cuts planes itself. Full-resolution data stays in the VTI files.
 
 ---
 
@@ -549,6 +552,8 @@ Each pack ships cases, parameter libraries, functors and report templates; it ad
 
 Studio (`apps/studio`, built with npm, no part of the Rust build): react 19.3 (MIT), @nivo/line 0.99 (MIT); to build it, vite 8.4 (MIT), @vitejs/plugin-react 6.4 (MIT) and typescript 7.1 (Apache-2.0).
 
+The frontend `apps/gui` has its own lock file, licence check and list of dependencies (`docs/gui/SPECS-GUI.md` §10).
+
 Versions observed on 2026-12-20. "Vendored" means a shallow clone exists in `vendors/` for reference.
 
 | Area | Component | Version | Licence | Role | Vendored |
@@ -571,11 +576,11 @@ Versions observed on 2026-12-20. "Vendored" means a shallow clone exists in `ven
 | ML framework | Burn | 0.22 | MIT/Apache-2.0 | native training, reference | ✓ |
 | Agents | rmcp | 3.16 | Apache-2.0 | not adopted (Section 7.3) | ✓ |
 | Server | axum, tokio | 0.8 | MIT | control plane | |
-| Desktop | Tauri | 2.13 | MIT/Apache-2.0 | shell | ✓ |
+| Desktop | Tauri | 2.13 | MIT/Apache-2.0 | not adopted: GPUI serves desktop and browser | ✓ |
 | Charts | Nivo | 0.99 | MIT | dashboards | ✓ |
-| 3-D web | vtk.js | 38.2 | BSD-3-Clause | scientific rendering | ✓ |
+| 3-D web | vtk.js | 38.2 | BSD-3-Clause | not adopted: `olb-render` | ✓ |
 | TUI | Ratatui | 0.30 | MIT | terminal frontend | ✓ |
-| Native UI | egui, eframe | 0.38 | MIT/Apache-2.0 | native viewer | ✓ |
+| Native UI | egui, eframe | 0.38 | MIT/Apache-2.0 | not adopted: `apps/gui` | ✓ |
 | LBM references | waLBerla (GPL-3.0), XLB (Apache-2.0), Lettuce (MIT), STLBM (MIT), FieldCraft (Apache-2.0) | — | as stated | design references only | ✓ |
 
 **Findings.** No Rust port, binding or extension of OpenLB exists. FluidX3D is not vendored: its licence forbids commercial use and is incompatible with the GPL, so its code must not be read into this project. FieldCraft is a recent Rust engineering application with an LBM solver and MCP support; it is a reference for application structure and has not been assessed for numerical quality.
@@ -748,7 +753,7 @@ Two of the four instruction sets have run: AVX2 on the reference machine and NEO
 | V1 plane of a 256³ flow at ≥ 30 per second | `docs/benchmarks.md` |
 | P1 as in G2 | `cargo xtask bench P1` |
 
-**Open.** A1 with a real language model has not been tried. V1 covers planes; an isosurface in the browser needs vtk.js and is not built.
+**Open.** A1 with a real language model has not been tried. V1 covers planes; isosurfaces are in `apps/gui`.
 
 ### 13.6 Gate G4
 
@@ -846,6 +851,10 @@ How several processes share a case: all of them read it and build the same geome
 | StableHLO emitter for every collision model | done: BGK, TRT, RLB, Smagorinsky, BGK with constant mean density, and BGK, TRT and Smagorinsky with a force are compared with the solver over 20 steps (T1). The mean density of the last step is an argument, which the caller has to compute. `Guo<Trt>`, which exists only for replays of upstream (F11), has no test; **not verified** on a TPU | `olb-lattice`: `tests/stablehlo.rs`; the CI job `tensor` with XLA on a CPU |
 | Smiley Core field plane | open: no model needs it yet (O2) | |
 | `cuda-oxide` | open: belongs to the GPU track | |
+
+### 13.12 Graphical frontend
+
+`apps/gui` is developed in phases of its own, U0 to U6. `docs/gui/SPECS-GUI.md` §9 has their gates and §13 the evidence for each requirement; `cargo xtask gate-gui` checks it.
 
 ---
 

@@ -3,14 +3,17 @@
 
 use crate::json;
 use olb_case::{Case, CaseError, Frame, Observer, Options, Preflight, Progress};
+use olb_core::units::Length;
+use olb_geometry::Mesh;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
@@ -34,6 +37,8 @@ pub struct Limits {
     pub threads: usize,
     /// Points of the picture that clients can look at.
     pub frame_cells: usize,
+    /// All uploaded surfaces together, GiB.
+    pub surfaces_gib: f64,
 }
 
 impl Default for Limits {
@@ -46,6 +51,7 @@ impl Default for Limits {
             queue: 32,
             threads: std::thread::available_parallelism().map_or(1, usize::from),
             frame_cells: 1 << 24,
+            surfaces_gib: 4.0,
         }
     }
 }
@@ -127,7 +133,8 @@ pub struct Run {
     resolution: Option<u64>,
     check: Value,
     /// Absent for runs of an earlier process.
-    case: Option<Case>,
+    /// Until the run starts; surfaces can be large.
+    case: Mutex<Option<Case>>,
     stop: AtomicBool,
     watched: AtomicBool,
     state: Mutex<State>,
@@ -249,6 +256,8 @@ impl Observer for Watcher<'_> {
 #[derive(Clone)]
 pub struct Service {
     data: PathBuf,
+    /// Surfaces that a case holds in memory; also the lock for new ones.
+    surfaces: Arc<Mutex<BTreeMap<String, Weak<Vec<u8>>>>>,
     cases: Option<PathBuf>,
     limits: Limits,
     runs: Arc<Runs>,
@@ -261,11 +270,19 @@ impl Service {
     /// left in `data` are listed again.
     pub fn new(data: &Path, cases: Option<&Path>, limits: Limits) -> Result<Self, ServiceError> {
         fs::create_dir_all(data)?;
+        // what a crash left behind would count against the limit
+        for entry in fs::read_dir(data.join(SURFACES)).into_iter().flatten() {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "part") {
+                fs::remove_file(path)?;
+            }
+        }
         let runs = Arc::new(Mutex::new(earlier_runs(data)?));
         let (queue, jobs) = channel();
         let events = broadcast::channel(1024).0;
         let service = Self {
             data: data.to_path_buf(),
+            surfaces: Arc::default(),
             cases: cases.map(Path::to_path_buf),
             limits,
             runs,
@@ -316,12 +333,71 @@ impl Service {
     }
 
     fn prepare(&self, text: &str, resolution: Option<usize>) -> Result<Checked, ServiceError> {
-        let mut case = Case::from_toml(text)?.with_memory_limit(self.limits.memory_gib);
+        // a case names surfaces only by their contents, so its text cannot reach other files
+        let find = |name: &str| {
+            let known = is_surface(name).then(|| self.data.join(SURFACES).join(name));
+            let known = known?;
+            // runs with the same surface share its bytes
+            let mut open = lock(&self.surfaces);
+            open.retain(|_, bytes| bytes.strong_count() > 0);
+            if let Some(bytes) = open.get(name).and_then(Weak::upgrade) {
+                return Some(bytes);
+            }
+            let bytes = Arc::new(fs::read(known).ok()?);
+            open.insert(name.to_string(), Arc::downgrade(&bytes));
+            Some(bytes)
+        };
+        let mut case = Case::from_toml_with(text, find)?.with_memory_limit(self.limits.memory_gib);
         if let Some(n) = resolution {
             case = case.with_resolution(n);
         }
         let check = case.check()?;
         Ok((case, check))
+    }
+
+    /// Keep a surface in STL format. The name it gets for cases is made of its contents, so
+    /// a run can be repeated as long as the directory exists.
+    pub fn keep_surface(&self, bytes: &[u8]) -> Result<Value, ServiceError> {
+        let mesh = Mesh::from_stl(bytes, Length::new(1.0))
+            .map_err(|e| CaseError::Invalid(format!("the surface: {e}")))?;
+        let name: String = (Sha256::digest(bytes).iter())
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+            + ".stl";
+        let dir = self.data.join(SURFACES);
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(&name);
+        // one after the other, so that together they keep the limit
+        let _alone = lock(&self.surfaces);
+        if !path.exists() {
+            let mut all = bytes.len() as u64;
+            for entry in fs::read_dir(&dir)? {
+                all += entry?.metadata()?.len();
+            }
+            if all as f64 > self.limits.surfaces_gib * f64::from(1 << 30) {
+                return Err(ServiceError::Limit(format!(
+                    "the surfaces would need more than the limit of {} GiB",
+                    self.limits.surfaces_gib
+                )));
+            }
+            // under its name only when it is complete
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let k = NEXT.fetch_add(1, Ordering::Relaxed);
+            let part = dir.join(format!("{}-{k}.part", std::process::id()));
+            let kept = fs::write(&part, bytes).and_then(|()| fs::rename(&part, &path));
+            if let Err(e) = kept {
+                let _ = fs::remove_file(&part);
+                return Err(e.into());
+            }
+        }
+        let [low, high] = mesh.bounds().map(|p| p.si());
+        Ok(json!({ "name": name, "triangles": mesh.len(), "low": low, "high": high }))
+    }
+
+    /// The geometry of a case as bytes, see [`olb_case::Preview::to_bytes`].
+    pub fn preview(&self, text: &str, resolution: Option<usize>) -> Result<Vec<u8>, ServiceError> {
+        let (case, _) = self.prepare(text, resolution)?;
+        Ok(case.preview(self.limits.frame_cells)?.to_bytes())
     }
 
     /// Check a case and return its cost.
@@ -405,7 +481,7 @@ impl Service {
             repeats,
             resolution: resolution.map(|n| n as u64),
             check: json::check(&check),
-            case: Some(case),
+            case: Mutex::new(Some(case)),
             stop: AtomicBool::new(false),
             watched: AtomicBool::new(false),
             state: Mutex::new(State {
@@ -503,6 +579,15 @@ fn save(run: &Run) -> io::Result<()> {
     fs::rename(new, run.dir.join(SUMMARY))
 }
 
+/// Directory of the uploaded surfaces.
+const SURFACES: &str = "surfaces";
+
+/// Is this a name that [`Service::keep_surface`] gives?
+fn is_surface(name: &str) -> bool {
+    let digit = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    (name.strip_suffix(".stl")).is_some_and(|n| n.len() == 64 && n.bytes().all(digit))
+}
+
 fn earlier_runs(data: &Path) -> io::Result<BTreeMap<RunId, Arc<Run>>> {
     let mut runs = BTreeMap::new();
     for entry in fs::read_dir(data)? {
@@ -532,7 +617,7 @@ fn earlier_runs(data: &Path) -> io::Result<BTreeMap<RunId, Arc<Run>>> {
             repeats: s["repeats"].as_u64(),
             resolution: s["resolution"].as_u64(),
             check: s["check"].clone(),
-            case: None,
+            case: Mutex::new(None),
             stop: AtomicBool::new(false),
             watched: AtomicBool::new(false),
             state: Mutex::new(State {
@@ -632,7 +717,8 @@ fn compute(
     limits: &Limits,
     events: &broadcast::Sender<String>,
 ) -> Result<olb_case::Report, String> {
-    let case = run.case.as_ref().ok_or("the case is not available")?;
+    let case = lock(&run.case).take();
+    let case = case.ok_or("the case is not available")?;
     // a step on a small grid takes less time than waking another thread
     let cells = run.check["stored_cells"].as_u64().unwrap_or(0) as usize;
     let threads = (cells / 32_768).clamp(1, limits.threads.max(1));

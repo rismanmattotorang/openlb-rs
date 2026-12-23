@@ -113,6 +113,26 @@ impl Frame {
         })
     }
 
+    /// The whole picture as bytes, little-endian: `OLBF`, version 1 and the points per axis
+    /// (`u32`); the step (`u64`); time, spacing and origin (`f64`); the pressures, NaN in
+    /// solids, then the velocities (`f32`), x fastest.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(68 + 16 * self.pressure.len());
+        out.extend(b"OLBF");
+        out.extend(1u32.to_le_bytes());
+        for n in self.size {
+            out.extend((n as u32).to_le_bytes());
+        }
+        out.extend(self.step.to_le_bytes());
+        for v in [self.time, self.spacing].iter().chain(&self.origin) {
+            out.extend(v.to_le_bytes());
+        }
+        for v in self.pressure.iter().chain(self.velocity.iter().flatten()) {
+            out.extend(v.to_le_bytes());
+        }
+        out
+    }
+
     /// Smallest and largest value of a quantity in the fluid.
     pub fn range(&self, quantity: Quantity) -> [f32; 2] {
         self.ranges[match quantity {
@@ -185,5 +205,11 @@ mod tests {
         assert_eq!(frame.range(Quantity::Pressure), [0.0, 23.0]);
         assert_eq!(frame.range(Quantity::Speed), [5.0, 5.0]);
         assert_eq!(frame.range(Quantity::Velocity(1)), [4.0, 4.0]);
+        let bytes = frame.to_bytes();
+        assert_eq!(bytes.len(), 68 + 16 * 24);
+        assert_eq!(bytes[8..12], 2u32.to_le_bytes());
+        assert_eq!(bytes[36..44], 1f64.to_le_bytes());
+        assert_eq!(bytes[68 + 4 * 23..68 + 4 * 24], 23f32.to_le_bytes());
+        assert_eq!(bytes[68 + 4 * 24 + 4..][..4], 4f32.to_le_bytes());
     }
 }

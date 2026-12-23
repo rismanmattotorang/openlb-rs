@@ -51,29 +51,35 @@ impl Client {
 
     /// `GET`, answered with JSON.
     pub fn get(&self, path: &str) -> Result<Value, ClientError> {
-        serde_json::from_slice(&self.request("GET", path, "")?).map_err(|_| ClientError::Answer)
+        serde_json::from_slice(&self.request("GET", path, b"")?).map_err(|_| ClientError::Answer)
     }
     /// `GET`, answered with bytes.
     pub fn bytes(&self, path: &str) -> Result<Vec<u8>, ClientError> {
-        self.request("GET", path, "")
+        self.request("GET", path, b"")
     }
     /// `POST` of JSON, answered with JSON.
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, ClientError> {
-        let answer = self.request("POST", path, &body.to_string())?;
+        let answer = self.request("POST", path, body.to_string().as_bytes())?;
         serde_json::from_slice(&answer).map_err(|_| ClientError::Answer)
     }
 
+    /// `POST` of bytes, answered with bytes.
+    pub fn post_bytes(&self, path: &str, body: &[u8]) -> Result<Vec<u8>, ClientError> {
+        self.request("POST", path, body)
+    }
+
     // HTTP/1.0: one request per connection and no chunked answers
-    fn request(&self, method: &str, path: &str, body: &str) -> Result<Vec<u8>, ClientError> {
+    fn request(&self, method: &str, path: &str, body: &[u8]) -> Result<Vec<u8>, ClientError> {
         if path.contains(|c: char| c.is_whitespace() || c.is_control()) {
             return Err(ClientError::Refused(format!("{path:?} is not a path")));
         }
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port))?;
         write!(
             stream,
-            "{method} {path} HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            "{method} {path} HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             body.len()
         )?;
+        stream.write_all(body)?;
         // the time is for the whole answer, not for each part of it
         let end = Instant::now() + self.timeout;
         let mut answer = Vec::new();
@@ -83,7 +89,13 @@ impl Client {
             if left.is_zero() {
                 return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
             }
-            stream.set_read_timeout(Some(left))?;
+            // macOS refuses this once the server has closed its side; then the rest of the
+            // answer is here already and reading does not wait
+            if let Err(e) = stream.set_read_timeout(Some(left))
+                && e.kind() != std::io::ErrorKind::InvalidInput
+            {
+                return Err(e.into());
+            }
             match stream.read(&mut part) {
                 Ok(0) => break,
                 Ok(n) if answer.len() + n <= LARGEST => answer.extend_from_slice(&part[..n]),

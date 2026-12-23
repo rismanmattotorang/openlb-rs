@@ -48,7 +48,7 @@ const LAYERS: &[(u8, &[&str])] = &[
     (3, &["olb-bio", "olb-cosmo"]),
     (4, &["olb-ml", "olb-data", "olb-ad", "olb-opt", "olb-uq"]),
     (5, &["olb-serve", "olb-agent", "olb-cli"]),
-    (6, &["olb-tui", "olb-viz"]),
+    (6, &["olb-tui", "olb-view", "olb-render", "olb-gui"]),
 ];
 
 /// Test support: allowed everywhere, but only as a dev-dependency.
@@ -65,7 +65,9 @@ const UNSAFE: [&str; 4] = [
 const HEADER: &str = "// SPDX-License-Identifier: GPL-3.0-or-later";
 
 pub fn check() -> Res {
-    let crates = read_crates(&root().join("crates"))?;
+    let mut crates = read_crates(&root().join("crates"))?;
+    // a workspace of its own, with the same rules
+    crates.extend(read_crates(&root().join("apps/gui/crates"))?);
     let mut errors = Vec::new();
     for (name, c) in &crates {
         errors.extend(check_dependencies(name, &c.dependencies));

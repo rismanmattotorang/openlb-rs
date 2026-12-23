@@ -123,8 +123,41 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+  # The graphical frontend: its own workspace, on the desktop and in a browser.
+  gui:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-xcb-dev libfontconfig-dev libasound2-dev mesa-vulkan-drivers
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: rustup show
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/wasm-bindgen
+            apps/gui/target
+          key: gui-${{ matrix.os }}-${{ hashFiles('apps/gui/Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Install the wasm-bindgen of the lock file
+        run: |
+          v=$(grep -A1 'name = "wasm-bindgen"$' apps/gui/Cargo.lock | tail -1 | cut -d'"' -f2)
+          wasm-bindgen --version | grep -qF "$v" || cargo install wasm-bindgen-cli --version "$v" --locked
+      # Linux draws with Mesa on the processor, so there a missing device is a fault
+      - if: runner.os == 'Linux'
+        run: echo OLB_NEEDS_GPU=1 >> "$GITHUB_ENV"
+      - run: cargo xtask gate-gui
+
   dependencies:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with: { manifest-path: apps/gui/Cargo.toml, command: check licenses bans sources }

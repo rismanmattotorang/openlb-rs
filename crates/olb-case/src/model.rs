@@ -500,20 +500,34 @@ impl Case {
     pub fn from_toml(text: &str) -> Result<Self, CaseError> {
         Ok(toml::from_str(text)?)
     }
+    /// Parse a case whose files the caller has already, for example from an upload. The case
+    /// opens nothing itself: `find` gives the contents for a name.
+    pub fn from_toml_with(
+        text: &str,
+        find: impl Fn(&str) -> Option<Arc<Vec<u8>>>,
+    ) -> Result<Self, CaseError> {
+        let mut case = Self::from_toml(text)?;
+        let mut left = MAX_FILES;
+        for name in case.file_names()? {
+            // the check names a file that is missing
+            if let Some(bytes) = find(&name) {
+                let Some(rest) = left.checked_sub(bytes.len() as u64) else {
+                    return invalid(format!("{name}: the files are larger than 1 GiB together"));
+                };
+                left = rest;
+                case.files.0.insert(name, bytes);
+            }
+        }
+        Ok(case)
+    }
     /// Read a case file and the geometry files that it names: at most 16, with 1 GiB together.
     /// Their paths are relative to the case file and must not leave its directory, also not
     /// through a link.
     pub fn from_file(path: &Path) -> Result<Self, CaseError> {
         let mut case = Self::from_toml(&std::fs::read_to_string(path)?)?;
         let dir = path.parent().unwrap_or(Path::new("."));
-        let names: Vec<String> = (case.obstacle.iter().chain(&case.vessel))
-            .filter_map(|o| o.file().map(str::to_string))
-            .collect();
-        if names.len() > 16 {
-            return invalid("at most 16 obstacles and vessels with files");
-        }
         let mut left = MAX_FILES;
-        for name in names {
+        for name in case.file_names()? {
             let mut parts = Path::new(&name).components();
             if name.is_empty() || !parts.all(|c| matches!(c, Component::Normal(_))) {
                 return invalid(format!(
@@ -547,6 +561,16 @@ impl Case {
             case.files.0.insert(name, Arc::new(bytes));
         }
         Ok(case)
+    }
+    /// Names of the files that obstacles and vessels need.
+    fn file_names(&self) -> Result<Vec<String>, CaseError> {
+        let bodies = self.obstacle.iter().chain(&self.vessel);
+        let names = bodies.filter_map(|o| o.file().map(str::to_string));
+        let names: Vec<_> = names.collect();
+        if names.len() > 16 {
+            return invalid("at most 16 obstacles and vessels with files");
+        }
+        Ok(names)
     }
     /// Name of the case; also the stem of its output files.
     pub fn name(&self) -> &str {

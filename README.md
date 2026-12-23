@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="apps/gui/brand/icon-128.png" alt="Logo: the nine velocities of a lattice in a moving fluid" width="112">
+
 # openlb-rs
 
 ### Fluid simulation that proves what it computed.
@@ -100,6 +102,14 @@ More in [`cases/`](cases): channels with exact solutions, a cylinder with drag, 
 - `series = true` writes a time series in the Zarr format, which Python reads directly.
 
 Examples: [blood between plates](cases/blood_channel2d.toml), [cream in a filling pipe](cases/cream_pipe3d.toml), [a heated cavity](cases/natural_convection2d.toml), [a sloshing liquid](cases/sloshing2d.toml). As a library, openlb-rs also offers indices of the wall shear stress, pulsating flow, and permeation through a brick-and-mortar model of the skin.
+
+### Desktop and browser
+
+```bash
+(cd apps/gui && cargo run --release -p olb-gui -- --cases ../../cases)
+```
+
+One program in Rust for both: set up a case by form or text, see its cells before the start, load an STL surface, watch the flow as a plane, a volume, an isosurface or streamlines, compare runs, and write a report. The [guide](docs/gui/guide.md) shows how, also for the browser.
 
 ### Studio, terminal and agents
 

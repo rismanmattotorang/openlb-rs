@@ -58,6 +58,54 @@ pub struct Preflight {
     pub warnings: Vec<String>,
 }
 
+/// What a cell belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Part {
+    /// Not part of the model.
+    Outside,
+    /// Fluid.
+    Fluid,
+    /// A wall, or an obstacle that acts like one.
+    Wall,
+    /// An obstacle with a curved wall, or one whose force is measured.
+    Obstacle,
+    /// An opening.
+    Opening,
+}
+
+/// The geometry of a case before its run.
+#[derive(Clone, Debug)]
+pub struct Preview {
+    /// Cells per axis.
+    pub size: [usize; 3],
+    /// Distance between them, m.
+    pub spacing: f64,
+    /// Position of the first one, m.
+    pub origin: [f64; 3],
+    /// Part of every cell, x fastest.
+    pub parts: Vec<Part>,
+}
+
+impl Preview {
+    /// As bytes, little-endian: `OLBG`, version 1 and the cells per axis (`u32`), spacing and
+    /// origin (`f64`), then one byte per cell: 0 outside, 1 fluid, 2 wall, 3 obstacle,
+    /// 4 opening.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(52 + self.parts.len());
+        out.extend(b"OLBG");
+        out.extend(1u32.to_le_bytes());
+        for n in self.size {
+            out.extend((n as u32).to_le_bytes());
+        }
+        for v in [self.spacing].iter().chain(&self.origin) {
+            out.extend(v.to_le_bytes());
+        }
+        out.extend(self.parts.iter().map(|&p| p as u8));
+        out
+    }
+}
+
 impl fmt::Display for Preflight {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let [x, y, z] = self.domain.map(Length::si);
@@ -220,6 +268,40 @@ impl Case {
     /// Check the case without running it.
     pub fn check(&self) -> Result<Preflight, CaseError> {
         self.setup(1).map(|s| self.preflight(&s))
+    }
+
+    /// The materials of the cells, as the solver sees the geometry. If there are more than
+    /// `most`, every second cell along each axis is taken, or every third and so on.
+    pub fn preview(&self, most: usize) -> Result<Preview, CaseError> {
+        let s = self.setup(1)?;
+        let (g, all) = (s.geometry.grid(), s.geometry.materials());
+        let size = g.size();
+        let thin = |k: usize| size.map(|n| n.div_ceil(k));
+        let cells = |k: usize| thin(k).iter().product::<usize>();
+        let every = (1..).find(|&k| cells(k) <= most.max(1)).unwrap_or(1);
+        let openings = FIRST_OPENING as usize + self.opening.len();
+        let part = |m| match m {
+            0 => Part::Outside,
+            FLUID => Part::Fluid,
+            WALL => Part::Wall,
+            m if (m as usize) < openings => Part::Opening,
+            _ => Part::Obstacle,
+        };
+        let mut parts = Vec::with_capacity(cells(every));
+        // the grid runs fastest along z, pictures run fastest along x
+        let [nx, ny, nz] = size.map(|n| n as i32);
+        for z in (0..nz).step_by(every) {
+            for y in (0..ny).step_by(every) {
+                let row = (0..nx).step_by(every).map(|x| all[g.index([x, y, z])]);
+                parts.extend(row.map(part));
+            }
+        }
+        Ok(Preview {
+            size: thin(every),
+            spacing: g.dx().si() * every as f64,
+            origin: g.origin().si(),
+            parts,
+        })
     }
 
     fn q(&self) -> usize {
