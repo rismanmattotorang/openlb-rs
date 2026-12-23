@@ -64,7 +64,11 @@ struct Rim {
 pub struct Refined<R: Float, D: Descriptor> {
     levels: Vec<SuperLattice<R, D>>,
     rims: Vec<Vec<Rim>>,
+    /// The refined part of every grid but the last, and the dynamics of its cells.
+    parts: Vec<([i32; 3], [i32; 3], DynamicsId)>,
     passive: bool,
+    /// Collect statistics on every grid in this step.
+    count: bool,
 }
 
 /// Relaxation frequency on the next finer grid for the same viscosity.
@@ -78,7 +82,9 @@ impl<R: Float, D: Descriptor> Refined<R, D> {
         Self {
             levels: vec![coarse],
             rims: Vec::new(),
+            parts: Vec::new(),
             passive: false,
+            count: false,
         }
     }
 
@@ -169,6 +175,7 @@ impl<R: Float, D: Descriptor> Refined<R, D> {
             }
         }
         let still = coarse.register(Arc::new(Still))?;
+        let coarse_still = still;
         let solid: Vec<bool> = (coarse.spec().iter())
             .map(|r| coarse.dynamics_at(r) == Some(DynamicsId::BOUNCE_BACK))
             .collect();
@@ -190,6 +197,7 @@ impl<R: Float, D: Descriptor> Refined<R, D> {
         fine.set_dynamics(|r| shared[spec.index(r)].then_some(still));
         self.levels.push(fine);
         self.rims.push(rim);
+        self.parts.push((from, to, coarse_still));
         Ok(())
     }
 
@@ -218,13 +226,59 @@ impl<R: Float, D: Descriptor> Refined<R, D> {
         self.advance(0, &mut before);
     }
 
+    /// Like [`Refined::step`], and every grid collects its statistics: the finer ones in the
+    /// last of their steps.
+    pub fn step_with_statistics(&mut self, mut before: impl FnMut(usize, &mut SuperLattice<R, D>)) {
+        self.count = true;
+        self.advance(0, &mut before);
+        self.count = false;
+    }
+
+    /// Give the coarse cells below every finer grid the mean of the cells that replace them,
+    /// so that the coarse grids can be read as a whole. Those cells take no part in a step.
+    pub fn restrict(&mut self) {
+        for k in (0..self.parts.len()).rev() {
+            let (from, to, still) = self.parts[k];
+            let (coarse, fine) = self.levels.split_at_mut(k + 1);
+            let (coarse, fine) = (&mut coarse[k], &fine[0]);
+            let flows = |l: &SuperLattice<R, D>, r| {
+                l.dynamics_at(r)
+                    .is_some_and(|d| d != DynamicsId::BOUNCE_BACK)
+            };
+            for r in coarse.spec().clone().iter() {
+                let inside = (0..3).all(|d| (from[d]..to[d]).contains(&r[d]));
+                if !inside || coarse.dynamics_at(r) != Some(still) {
+                    continue;
+                }
+                let first =
+                    std::array::from_fn(|d| (r[d] - from[d]) * if d < D::D { 2 } else { 1 });
+                let mut sum = [R::zero(); olb_platform_simd::MAX_Q];
+                let mut count = 0;
+                for c in children::<D>(first).filter(|&c| flows(fine, c)) {
+                    if let Some(child) = fine.populations(c) {
+                        sum.iter_mut()
+                            .zip(child.as_ref())
+                            .for_each(|(s, f)| *s = *s + *f);
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    coarse.set_populations(r, &D::pops(|i| sum[i] / R::int(count)));
+                }
+            }
+        }
+    }
+
     fn advance(&mut self, k: usize, before: &mut impl FnMut(usize, &mut SuperLattice<R, D>)) {
         before(k, &mut self.levels[k]);
         if k + 1 == self.levels.len() {
-            self.levels[k].step();
+            match self.count {
+                true => self.levels[k].step_with_statistics(),
+                false => self.levels[k].step(),
+            }
             return;
         }
-        let statistics = self.levels[k].needs_statistics();
+        let statistics = self.count || self.levels[k].needs_statistics();
         self.levels[k].collide(statistics);
         let (coarse, fine) = self.levels.split_at_mut(k + 1);
         for c in &self.rims[k] {

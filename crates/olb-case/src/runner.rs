@@ -235,7 +235,10 @@ impl Case {
         (f64::from(r[axis]) - inset) / (last - 2.0 * inset)
     }
 
-    fn build<R: Float, D: Scheme<R>>(&self, s: &Setup) -> Result<SuperLattice<R, D>, CaseError> {
+    pub(crate) fn build<R: Float, D: Scheme<R>>(
+        &self,
+        s: &Setup,
+    ) -> Result<SuperLattice<R, D>, CaseError> {
         let (c, g) = (&s.converter, &s.geometry);
         let mut params = Params::new(R::from_f64(c.omega()));
         params.smagorinsky = R::from_f64(self.numerics.smagorinsky);
@@ -286,7 +289,7 @@ impl Case {
     }
 
     /// Steps between two changes of the inflow during the start-up, and the last change.
-    fn ramp(&self, c: &UnitConverter) -> (u64, u64) {
+    pub(crate) fn ramp(&self, c: &UnitConverter) -> (u64, u64) {
         let steps = c.lattice_time(Time::new(self.run.start_up)) as u64;
         let every = (steps / 1000).max(1);
         (every, steps.next_multiple_of(every))
@@ -295,7 +298,7 @@ impl Case {
     /// Prescribe the velocity of the openings as it is at a step.
     ///
     /// Upstream: PolynomialStartScale in src/functors/analytical/analyticalF.hh @ 11b5b76e
-    fn set_inflow<R: Float, D: Scheme<R>>(
+    pub(crate) fn set_inflow<R: Float, D: Scheme<R>>(
         &self,
         s: &Setup,
         lattice: &mut SuperLattice<R, D>,
@@ -366,6 +369,9 @@ impl Case {
         o: &Options,
         observer: &mut dyn Observer,
     ) -> Result<Report, CaseError> {
+        if self.refine.is_some() {
+            return self.simulate_refined::<R, D>(o, observer);
+        }
         let s = self.setup_on(o.blocks, o.processes.clone())?;
         let (all, first_process) = (&*o.processes, o.processes.rank() == 0);
         let begin = Instant::now();
@@ -739,7 +745,13 @@ impl Case {
     }
 
     /// Summary of the force. The second half of its history counts as developed.
-    fn force(&self, c: &UnitConverter, now: [f64; 2], history: &[[f64; 2]], since: u64) -> Force {
+    pub(crate) fn force(
+        &self,
+        c: &UnitConverter,
+        now: [f64; 2],
+        history: &[[f64; 2]],
+        since: u64,
+    ) -> Force {
         let (length, velocity) = self.force.as_ref().map_or((1.0, 1.0), |f| {
             let height = if self.dim() == 2 {
                 f.area
@@ -790,7 +802,7 @@ impl Case {
     }
 
     /// The flow on at most `cells` points.
-    fn frame<R: Float, D: Scheme<R>>(
+    pub(crate) fn frame<R: Float, D: Scheme<R>>(
         &self,
         s: &Setup,
         lattice: &View<R, D>,
@@ -897,7 +909,7 @@ impl Case {
         Ok(())
     }
 
-    fn write_image<R: Float, D: Scheme<R>>(
+    pub(crate) fn write_image<R: Float, D: Scheme<R>>(
         &self,
         s: &Setup,
         lattice: &View<R, D>,

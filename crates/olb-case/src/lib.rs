@@ -15,6 +15,7 @@ mod liquid;
 mod model;
 mod observe;
 mod preflight;
+mod refine;
 mod runner;
 
 pub use model::{Case, Rheology};
@@ -41,6 +42,9 @@ pub enum CaseError {
     /// The lattice cannot be built.
     #[error(transparent)]
     Lattice(#[from] olb_lattice::LatticeError),
+    /// A finer grid cannot be coupled.
+    #[error(transparent)]
+    Refine(#[from] olb_lattice::RefineError),
     /// A boundary condition cannot be placed.
     #[error(transparent)]
     Boundary(#[from] olb_boundary::BoundaryError),

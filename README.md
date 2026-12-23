@@ -96,6 +96,7 @@ More in [`cases/`](cases): channels with exact solutions, a cylinder with drag, 
 - `[heat]` adds temperature, walls that are kept warm or cold, and buoyancy.
 - `[vessel]` makes a pipe, an STL body or a labelled NIfTI scan the space in which the fluid flows.
 - `[liquid]` fills a part of the domain with a liquid that has a free surface; gravity is `physics.acceleration`.
+- `[refine]` gives a box a grid twice as fine, for example around a body.
 - `series = true` writes a time series in the Zarr format, which Python reads directly.
 
 Examples: [blood between plates](cases/blood_channel2d.toml), [cream in a filling pipe](cases/cream_pipe3d.toml), [a heated cavity](cases/natural_convection2d.toml), [a sloshing liquid](cases/sloshing2d.toml). As a library, openlb-rs also offers indices of the wall shear stress, pulsating flow, and permeation through a brick-and-mortar model of the skin.

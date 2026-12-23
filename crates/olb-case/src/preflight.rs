@@ -587,6 +587,7 @@ impl Case {
         }
         self.validate_obstacles()?;
         self.validate_liquid()?;
+        self.validate_refine()?;
         let n = &self.numerics;
         if !(n.smagorinsky.is_finite()
             && n.smagorinsky >= 0.0
@@ -933,13 +934,29 @@ impl Case {
             }
         });
         let origin: [f64; 3] = std::array::from_fn(|d| -dx * self.overhang(d)[0]);
+        // the finer grid of another case: cells from the first to the last of its box
+        let (origin, extent, is_periodic) = match self.window {
+            Some([from, to]) => {
+                let inside = |d: usize| if d < dim { 1.0 } else { 0.0 };
+                (
+                    std::array::from_fn(|d| from[d] + 0.5 * dx * inside(d)),
+                    std::array::from_fn(|d| (to[d] - from[d] - dx) * inside(d)),
+                    [false; 3],
+                )
+            }
+            None => (origin, extent, is_periodic),
+        };
+        let whole = self.window.is_none();
         let grid =
             CuboidDecomposition::covering(dim, point(origin), point(extent), converter.dx())?
                 .with_periodicity(is_periodic)
                 .split_evenly(blocks)?;
         let mut g = SuperGeometry::new(grid);
         g.rename(0, WALL);
-        g.rename_interior(WALL, FLUID, 1);
+        match whole {
+            true => g.rename_interior(WALL, FLUID, 1),
+            false => g.rename(WALL, FLUID),
+        }
         if let Some(v) = &self.vessel {
             let vessel = self.body(v, dx)?;
             let before = g.count(FLUID);
@@ -974,7 +991,7 @@ impl Case {
             }
             let before = g.count(FLUID);
             g.rename_in(FLUID, self.material_of(k), &|p: Point| shape.contains(p));
-            if g.count(FLUID) == before {
+            if g.count(FLUID) == before && whole {
                 return invalid(format!(
                     "obstacle {k}: it covers no fluid cell; check its position and the resolution"
                 ));
@@ -1013,7 +1030,7 @@ impl Case {
         if g.count(FLUID) == 0 {
             return invalid("the domain contains no fluid");
         }
-        if let Some(cell) = g.errors().first() {
+        if let Some(cell) = g.errors().first().filter(|_| whole) {
             return invalid(format!(
                 "the fluid cell {cell:?} touches the outside of the domain"
             ));

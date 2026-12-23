@@ -34,6 +34,11 @@ pub struct Case {
     pub(crate) opening: Vec<Opening>,
     /// A liquid with a free surface; the rest of the domain is gas.
     pub(crate) liquid: Option<Liquid>,
+    /// A box with a grid twice as fine.
+    pub(crate) refine: Option<Region>,
+    /// This case is the finer grid of another one: its grid covers this box and nothing else.
+    #[serde(skip)]
+    pub(crate) window: Option<[[f64; 3]; 2]>,
     pub(crate) run: Run,
     pub(crate) force: Option<ForceOn>,
     pub(crate) reattachment: Option<Behind>,
