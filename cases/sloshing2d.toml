@@ -1,0 +1,29 @@
+# A standing wave on a liquid with a free surface, compared with the frequency of small waves.
+# No upstream example; the free surface is the one of examples/freeSurface.
+name = "sloshing2d"
+description = "Standing wave on an oil 40 mm deep"
+lattice = "D2Q9"
+
+[physics]
+length = 0.064              # height of the tank, m
+velocity = 0.5              # a little above the speed of the wave, m/s
+viscosity = 1.834e-4
+density = 900.0
+acceleration = [0.0, -9.81, 0.0]
+
+[numerics]
+resolution = 64
+lattice_velocity = 0.05048
+collision = "bgk"
+
+[domain]
+size = [0.128, 0.064]
+periodic = ["x"]
+
+[liquid]
+level = 0.040
+wave = [0.004, 0.128]       # amplitude and wavelength, m
+
+[run]
+max_time = 0.606
+interval = 0.002

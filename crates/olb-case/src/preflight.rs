@@ -586,6 +586,7 @@ impl Case {
             ));
         }
         self.validate_obstacles()?;
+        self.validate_liquid()?;
         let n = &self.numerics;
         if !(n.smagorinsky.is_finite()
             && n.smagorinsky >= 0.0

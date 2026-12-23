@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod fluid;
+mod liquid;
 mod model;
 mod observe;
 mod preflight;

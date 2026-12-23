@@ -95,9 +95,10 @@ More in [`cases/`](cases): channels with exact solutions, a cylinder with drag, 
 - `[rheology]` gives the fluid a viscosity law: Carreau–Yasuda, Casson, power law or Herschel–Bulkley. `olb fit curve.csv` turns a rheometer curve into that section.
 - `[heat]` adds temperature, walls that are kept warm or cold, and buoyancy.
 - `[vessel]` makes a pipe, an STL body or a labelled NIfTI scan the space in which the fluid flows.
+- `[liquid]` fills a part of the domain with a liquid that has a free surface; gravity is `physics.acceleration`.
 - `series = true` writes a time series in the Zarr format, which Python reads directly.
 
-Examples: [blood between plates](cases/blood_channel2d.toml), [cream in a filling pipe](cases/cream_pipe3d.toml), [a heated cavity](cases/natural_convection2d.toml). As a library, openlb-rs also offers indices of the wall shear stress, pulsating flow, and permeation through a brick-and-mortar model of the skin.
+Examples: [blood between plates](cases/blood_channel2d.toml), [cream in a filling pipe](cases/cream_pipe3d.toml), [a heated cavity](cases/natural_convection2d.toml), [a sloshing liquid](cases/sloshing2d.toml). As a library, openlb-rs also offers indices of the wall shear stress, pulsating flow, and permeation through a brick-and-mortar model of the skin.
 
 ### Studio, terminal and agents
 
@@ -154,6 +155,7 @@ Every line below comes from a command you can run.
 | Stirred tank | power number 10 to 12 % below Nagata's correlation | `cargo xtask gate` |
 | Drops at a T-junction | area within 11 % of Garstecki's law at two flow ratios; 15 % of a drop dissolves on the way | `cargo xtask gate` |
 | Sloshing wave and drops with a free surface | frequency within 2 %; pressure in a drop within 0.6 % in 2-D and 4 % in 3-D | `cargo xtask gate` |
+| The same wave from a case file | frequency 1.9 % below that of small waves | `olb run cases/sloshing2d.toml` |
 | Lag time of a membrane | second order; 0.15 % from the exact value on 32 cells | `cargo test -p olb-cosmo` |
 | Processes do not matter | bitwise, on 1 to 4 processes; whole cases with all their files on 1 to 3 | threads: `cargo test -p olb-couplings -p olb-case`; MPI: CI job `mpi` |
 | Speed on one core | 1.03 to 1.29 times OpenLB SIMD | `cargo xtask bench P1 0 64 128` |

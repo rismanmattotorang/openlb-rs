@@ -13,6 +13,7 @@ use olb_cell::Params;
 use olb_comm::{Communicator, Solo};
 use olb_core::units::{Acceleration, Length, Pressure, Time, Velocity};
 use olb_core::{Float, UnitConverter};
+use olb_couplings::{Content, FreeSurface};
 use olb_descriptor::{D2Q9, D3Q19, D3Q27, Descriptor};
 use olb_dynamics::{Bgk, admit};
 use olb_functors::{
@@ -269,7 +270,17 @@ impl Case {
             let f = a.map(|a| R::from_f64(c.lattice_acceleration(Acceleration::new(a))));
             lattice.define_force(|_| f);
         }
-        lattice.define_equilibrium(|_| (R::one(), [R::zero(); 3]));
+        match self.pool(s, &lattice) {
+            // at rest under its own weight
+            Some(pool) => {
+                let (weight, spec) = (self.weight(s), lattice.spec().clone());
+                lattice.define_equilibrium(|r| {
+                    let rho = 1.0 + weight * pool.depth[spec.index(r)];
+                    (R::from_f64(rho), [R::zero(); 3])
+                });
+            }
+            None => lattice.define_equilibrium(|_| (R::one(), [R::zero(); 3])),
+        }
         lattice.initialize();
         Ok(lattice)
     }
@@ -370,6 +381,10 @@ impl Case {
             Some(lattice) => lattice,
             None => self.build::<R, D>(&s)?,
         };
+        if self.liquid.is_some() && (o.resume.is_some() || o.start.is_some()) {
+            return invalid("a case with a liquid can neither resume nor start from a prediction");
+        }
+        let mut surface = self.surface(&s, &mut lattice)?;
         let mut heat = self.thermal::<R, D::Heat>(&s)?;
         let mut context = Context {
             fingerprint: self.fingerprint(),
@@ -452,6 +467,9 @@ impl Case {
             } else {
                 lattice.step();
             }
+            if let Some(f) = &mut surface {
+                f.apply(&mut lattice);
+            }
             if let Some(t) = &mut heat {
                 t.lattice.step();
                 t.coupling.apply(&mut lattice, &mut t.lattice)?;
@@ -505,7 +523,7 @@ impl Case {
             if all.agree(observer.wants_frame().into()) != 0.0
                 && let Some(flow) = lattice.view()
             {
-                observer.frame(self.frame(&s, &flow, observer.frame_cells()));
+                observer.frame(self.frame(&s, &flow, surface.as_ref(), observer.frame_cells()));
             }
         }
         let elapsed = start.elapsed();
@@ -514,7 +532,7 @@ impl Case {
         if let Some(flow) = flow
             && observer.frame_cells() > 0
         {
-            observer.frame(self.frame(&s, flow, observer.frame_cells()));
+            observer.frame(self.frame(&s, flow, surface.as_ref(), observer.frame_cells()));
         }
         let updates = lattice.statistics().cells as f64 * (lattice.steps() - first + trial) as f64;
         let mut files = Vec::new();
@@ -524,7 +542,7 @@ impl Case {
             let mut file: Box<dyn Write> = Box::new(std::io::sink());
             if let Some(flow) = flow {
                 std::fs::create_dir_all(dir)?;
-                self.write_image(&s, flow, warmth, &vti)?;
+                self.write_image(&s, flow, warmth, surface.as_ref(), &vti)?;
                 file = Box::new(BufWriter::new(File::create(&checkpoint)?));
             }
             olb_io::save(&lattice, &context, &mut file)?;
@@ -776,6 +794,7 @@ impl Case {
         &self,
         s: &Setup,
         lattice: &View<R, D>,
+        surface: Option<&FreeSurface<R>>,
         cells: usize,
     ) -> Frame {
         let (g, c) = (s.geometry.grid(), &s.converter);
@@ -783,11 +802,15 @@ impl Case {
         let every = (1..).find(|&n| points(n).iter().product::<usize>() <= cells.max(1));
         let every = every.unwrap_or(1);
         let size = points(every);
-        let (mut velocity, mut pressure) = (Vec::new(), Vec::new());
+        let (mut velocity, mut pressure, mut liquid) = (Vec::new(), Vec::new(), Vec::new());
         for r in (0..size[2]).flat_map(|z| {
             (0..size[1])
                 .flat_map(move |y| (0..size[0]).map(move |x| [x, y, z].map(|v| (v * every) as i32)))
         }) {
+            if let Some(f) = surface {
+                let wet = f.content(r) != Content::Solid;
+                liquid.push(if wet { f.fill(r).to_f64() as f32 } else { 0.0 });
+            }
             let m = s.geometry.get(r);
             let open = (FIRST_OPENING..FIRST_OPENING + self.opening.len() as u16).contains(&m);
             if m == FLUID || open {
@@ -807,6 +830,7 @@ impl Case {
             origin: g.origin().si(),
             velocity,
             pressure,
+            liquid,
             ranges: Default::default(),
         }
         .with_ranges()
@@ -878,6 +902,7 @@ impl Case {
         s: &Setup,
         lattice: &View<R, D>,
         heat: Option<&Warmth<R, D::Heat>>,
+        surface: Option<&FreeSurface<R>>,
         path: &std::path::Path,
     ) -> Result<(), CaseError> {
         let (g, c) = (s.geometry.grid(), &s.converter);
@@ -899,6 +924,17 @@ impl Case {
         ];
         if let Some(t) = heat {
             fields.push(Field::Scalar("temperature", temperature(s, t)));
+        }
+        if let Some(f) = surface {
+            let wet = |r| f.content(r) != Content::Solid;
+            let part = |r| {
+                if wet(r) {
+                    f.fill(r).to_f64() as f32
+                } else {
+                    0.0
+                }
+            };
+            fields.push(Field::Scalar("liquid", g.iter().map(part).collect()));
         }
         if self.rheology.is_some() {
             // kinematic, m²/s

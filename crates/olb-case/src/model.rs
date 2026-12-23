@@ -32,6 +32,8 @@ pub struct Case {
     pub(crate) vessel: Option<Obstacle>,
     #[serde(default)]
     pub(crate) opening: Vec<Opening>,
+    /// A liquid with a free surface; the rest of the domain is gas.
+    pub(crate) liquid: Option<Liquid>,
     pub(crate) run: Run,
     pub(crate) force: Option<ForceOn>,
     pub(crate) reattachment: Option<Behind>,
@@ -255,6 +257,32 @@ pub(crate) struct Domain {
 
 fn bounce_back() -> Method {
     Method::BounceBack
+}
+
+/// Where the liquid is at the start. The gas around it has a pressure and no flow. The
+/// acceleration of `physics` points along one axis; the wall that it pushes to is the floor.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Liquid {
+    /// Height of the liquid above the floor, m.
+    pub level: Option<f64>,
+    /// Amplitude and wavelength, m, of a cosine on the level, along the first axis across the
+    /// acceleration.
+    pub wave: Option<[f64; 2]>,
+    /// Surface tension, N/m.
+    #[serde(default)]
+    pub tension: f64,
+    /// More liquid, in boxes.
+    #[serde(default, rename = "box")]
+    pub boxes: Vec<Region>,
+}
+
+/// A box along the axes, m.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Region {
+    pub from: Vec<f64>,
+    pub to: Vec<f64>,
 }
 
 /// A solid body.
@@ -559,7 +587,7 @@ impl Case {
         if self.lattice == Lattice::D2Q9 { 2 } else { 3 }
     }
     pub(crate) fn forced(&self) -> bool {
-        self.physics.acceleration != [0.0; 3] || self.buoyant()
+        self.physics.acceleration != [0.0; 3] || self.buoyant() || self.liquid.is_some()
     }
     pub(crate) fn buoyant(&self) -> bool {
         let push = |h: &Heat| h.expansion != 0.0 && h.gravity != [0.0; 3];

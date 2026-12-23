@@ -44,7 +44,7 @@ fn watch(case: &Case, all: bool) -> (Report, Vec<Frame>) {
 
 /// The aorta of OpenLB's example, if its surface is there. The case and the surface have to be
 /// in one directory.
-fn aorta() -> Option<Case> {
+fn aorta(curved: bool) -> Option<Case> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let vendors = std::env::var_os("OPENLB_DIR").map(PathBuf::from);
     let vendors = vendors.unwrap_or_else(|| root.join("vendors/openlb"));
@@ -56,7 +56,10 @@ fn aorta() -> Option<Case> {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(surface, dir.join("aorta3d.stl")).unwrap();
     let file = dir.join("aorta3d.toml");
-    std::fs::copy(root.join("cases/aorta/aorta3d.toml"), &file).unwrap();
+    let text = std::fs::read_to_string(root.join("cases/aorta/aorta3d.toml")).unwrap();
+    assert!(text.contains("curved = true"));
+    let text = text.replace("curved = true", &format!("curved = {curved}"));
+    std::fs::write(&file, text).unwrap();
     let case = Case::from_file(&file).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
     Some(case)
@@ -73,19 +76,22 @@ const OPENLB: [(f64, [f64; 2]); 3] = [
     (19.4, [33.84, 39.60]),
 ];
 
-/// H1. The flow through the aorta of OpenLB's example, and the share of the blood that takes
-/// each branch, on a grid of the same spacing. The branches differ by 3.5 % of the inflow, for
-/// a reason that we do not know.
-#[test]
-#[ignore = "physics"]
-fn blood_divides_between_the_branches() {
-    let Some(case) = aorta() else {
+/// The same with walls that bounce back, in both programs (`BOUZIDI_ENABLED` is false).
+const OPENLB_STEPS: [(f64, [f64; 2]); 3] = [
+    (156.4, [59.20, 16.36]),
+    (144.4, [58.78, 16.80]),
+    (19.4, [38.22, 37.77]),
+];
+
+/// Flow in ml/s downwards through the sections of `theirs`, on both sides of the middle,
+/// compared with them: the sum within 3 %, the share of the first side within `share`.
+fn branches(curved: bool, theirs: [(f64, [f64; 2]); 3], share: f64) {
+    let Some(case) = aorta(curved) else {
         println!("skipped: the surface belongs to OpenLB, which is not in vendors/");
         return;
     };
     let (_, frames) = watch(&case, true);
     let [nx, ny, nz] = frames[0].size;
-    // downwards through a section normal to y, in ml/s, on both sides of the middle
     let flow = |f: &Frame, y: usize| {
         let mut q = [0.0; 2];
         for (z, x) in (0..nz).flat_map(|z| (0..nx).map(move |x| (z, x))) {
@@ -100,17 +106,36 @@ fn blood_divides_between_the_branches() {
         println!("{:.2} s: out {a:.2} and {b:.2} ml/s", f.time);
     }
     let f = frames.iter().find(|f| f.time > 0.499).unwrap();
-    for (mm, theirs) in OPENLB {
+    for (mm, theirs) in theirs {
         let ours = flow(f, (mm * 1e-3 / f.spacing).round() as usize);
         println!("{mm} mm: {ours:.2?} ml/s, OpenLB {theirs:.2?}");
         let (total, their_total) = (ours[0] + ours[1], theirs[0] + theirs[1]);
         assert!((total / their_total - 1.0).abs() < 0.03, "{mm} mm");
-        let (share, their_share) = (ours[0] / total, theirs[0] / their_total);
-        assert!((share - their_share).abs() < 0.05, "{mm} mm: {share}");
+        let (part, their_part) = (ours[0] / total, theirs[0] / their_total);
+        assert!((part - their_part).abs() < share, "{mm} mm: {part}");
     }
     // what comes in goes out
     let sum = |y: usize| flow(f, y).iter().sum::<f64>();
     assert!((sum(2) / sum(ny - 3) - 1.0).abs() < 0.01);
+}
+
+/// H1. The flow through the aorta of OpenLB's example, and the share of the blood that takes
+/// each branch, on a grid of the same spacing. With curved walls the branches differ by 3.5 %
+/// of the inflow: OpenLB's walls after Bouzidi send 46 % through the first branch, ours 50 %.
+/// On a grid twice as fine OpenLB sends 50.5 % through it (F45).
+#[test]
+#[ignore = "physics"]
+fn blood_divides_between_the_branches() {
+    branches(true, OPENLB, 0.05);
+}
+
+/// With walls that bounce back the two programs agree: half of the blood takes each branch.
+/// So the difference above lies in the treatment of curved walls, where a branch is nine
+/// cells wide.
+#[test]
+#[ignore = "physics"]
+fn blood_divides_alike_between_stair_step_walls() {
+    branches(false, OPENLB_STEPS, 0.015);
 }
 
 /// Flow rate through a section normal to x, m³/s, and the largest velocity there, m/s.

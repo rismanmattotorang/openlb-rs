@@ -51,6 +51,8 @@ pub struct Frame {
     pub velocity: Vec<[f32; 3]>,
     /// Gauge pressure, Pa. NaN in solids.
     pub pressure: Vec<f32>,
+    /// Part of each cell that is liquid, in cases with a free surface; empty in all others.
+    pub liquid: Vec<f32>,
     /// Smallest and largest value of every quantity. A client asks for them with every plane.
     pub(crate) ranges: [[f32; 2]; 5],
 }
@@ -168,6 +170,7 @@ mod tests {
             origin: [0.0; 3],
             velocity: vec![[3.0, 4.0, 0.0]; 24],
             pressure: (0..24).map(|k| k as f32).collect(),
+            liquid: Vec::new(),
             ranges: Default::default(),
         }
         .with_ranges();
