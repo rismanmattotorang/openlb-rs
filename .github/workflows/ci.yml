@@ -73,7 +73,10 @@ jobs:
             timeout 120 mpirun --oversubscribe "$@" > log 2>&1 || code=$?
             cat log
             # 124: they had to be stopped, because they waited for each other
-            test $code -ne 0 && test $code -ne 124 && grep -q "error in process" log
+            test $code -ne 0 && test $code -ne 124
+            # 139: mpirun of this Ubuntu crashes itself when one process aborts before the
+            # others (its help file is missing), and then the text of the processes is lost
+            test $code -eq 139 || grep -q "error in process" log
           }
           fails -n 3 $olb $case --output /dev/null/x
           fails -n 2 $olb $case --output a : -n 1 $olb missing.toml --mpi --output a
