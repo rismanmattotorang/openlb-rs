@@ -21,6 +21,7 @@ olb-lattice = { path = "../olb-lattice" }
 olb-geometry = { path = "../olb-geometry" }
 olb-boundary = { path = "../olb-boundary" }
 olb-couplings = { path = "../olb-couplings" }
+olb-particles = { path = "../olb-particles" }
 olb-functors = { path = "../olb-functors" }
 olb-io = { path = "../olb-io" }
 serde.workspace = true

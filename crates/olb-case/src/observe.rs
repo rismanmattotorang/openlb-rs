@@ -51,7 +51,8 @@ pub struct Frame {
     pub velocity: Vec<[f32; 3]>,
     /// Gauge pressure, Pa. NaN in solids.
     pub pressure: Vec<f32>,
-    /// Part of each cell that is liquid, in cases with a free surface; empty in all others.
+    /// Part of each cell that is liquid, in cases with a free surface, or that the second fluid
+    /// fills, in cases with two fluids; empty in all others.
     pub liquid: Vec<f32>,
     /// Smallest and largest value of every quantity. A client asks for them with every plane.
     pub(crate) ranges: [[f32; 2]; 5],

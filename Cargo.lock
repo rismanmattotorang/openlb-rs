@@ -1336,6 +1336,7 @@ dependencies = [
  "olb-geometry",
  "olb-io",
  "olb-lattice",
+ "olb-particles",
  "rayon",
  "serde",
  "thiserror 2.0.21",
@@ -1362,6 +1363,7 @@ dependencies = [
  "olb-data",
  "olb-ml",
  "olb-serve",
+ "olb-uq",
  "rayon",
  "tokio",
 ]
@@ -1616,11 +1618,13 @@ dependencies = [
 name = "olb-uq"
 version = "0.1.0"
 dependencies = [
+ "olb-case",
  "olb-cell",
  "olb-descriptor",
  "olb-lattice",
  "olb-testkit",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]

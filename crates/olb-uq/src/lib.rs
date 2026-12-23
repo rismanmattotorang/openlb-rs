@@ -10,6 +10,9 @@
 //! takes thousands with random numbers, as long as the result depends smoothly on few inputs.
 #![forbid(unsafe_code)]
 
+mod study;
+pub use study::{Output, Study, StudyError, study};
+
 /// What cannot be done.
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum UqError {

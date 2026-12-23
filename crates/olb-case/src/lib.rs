@@ -10,19 +10,25 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod cloud;
 mod fluid;
 mod liquid;
 mod model;
 mod observe;
+mod phases;
 mod preflight;
 mod refine;
 mod runner;
+mod solid;
 
-pub use model::{Case, Rheology};
+pub use cloud::ParticleReport;
+pub use model::{Case, Rheology, Uncertain, Uncertainty};
 pub use observe::{Frame, Observer, Quantity, Slice};
 pub use olb_functors::{ErrorNorms, Oscillation};
+pub use phases::FluidsReport;
 pub use preflight::{Part, Preflight, Preview};
 pub use runner::{Flow, Force, Options, Progress, Report, StartReport};
+pub use solid::BodyReport;
 
 /// Why a case cannot run or did not finish.
 #[derive(Debug, thiserror::Error)]

@@ -124,9 +124,12 @@ async fn submit(
     let run = blocking(move || s.submit(&b.case, b.resolution, b.parent)).await?;
     Ok((StatusCode::CREATED, Json(run.summary())))
 }
+// A request that is answered before its body was read can end in a reset connection, and
+// the client then loses the answer; so the body is read although nothing is in it.
 async fn repeat(
     State(s): State<Service>,
     Path(id): Path<u64>,
+    _body: axum::body::Bytes,
 ) -> Answer<(StatusCode, Json<Value>)> {
     let run = blocking(move || s.repeat(id)).await?;
     Ok((StatusCode::CREATED, Json(run.summary())))
@@ -140,7 +143,11 @@ async fn run(State(s): State<Service>, Path(id): Path<u64>) -> Answer<Json<Value
 async fn history(State(s): State<Service>, Path(id): Path<u64>) -> Answer<Json<Value>> {
     Ok(Json(s.run(id)?.history()))
 }
-async fn stop(State(s): State<Service>, Path(id): Path<u64>) -> Answer<Json<Value>> {
+async fn stop(
+    State(s): State<Service>,
+    Path(id): Path<u64>,
+    _body: axum::body::Bytes,
+) -> Answer<Json<Value>> {
     Ok(Json(s.stop(id)?.summary()))
 }
 

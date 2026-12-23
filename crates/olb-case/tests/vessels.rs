@@ -85,12 +85,16 @@ const OPENLB_STEPS: [(f64, [f64; 2]); 3] = [
 
 /// Flow in ml/s downwards through the sections of `theirs`, on both sides of the middle,
 /// compared with them: the sum within 3 %, the share of the first side within `share`.
-fn branches(curved: bool, theirs: [(f64, [f64; 2]); 3], share: f64) {
+fn branches(curved: bool, theirs: [(f64, [f64; 2]); 3], share: f64) -> Option<Report> {
     let Some(case) = aorta(curved) else {
         println!("skipped: the surface belongs to OpenLB, which is not in vendors/");
-        return;
+        return None;
     };
-    let (_, frames) = watch(&case, true);
+    let (report, frames) = watch(&case, true);
+    println!(
+        "wall shear stress, mean and largest: {:?} Pa",
+        report.wall_shear
+    );
     let [nx, ny, nz] = frames[0].size;
     let flow = |f: &Frame, y: usize| {
         let mut q = [0.0; 2];
@@ -117,6 +121,7 @@ fn branches(curved: bool, theirs: [(f64, [f64; 2]); 3], share: f64) {
     // what comes in goes out
     let sum = |y: usize| flow(f, y).iter().sum::<f64>();
     assert!((sum(2) / sum(ny - 3) - 1.0).abs() < 0.01);
+    Some(report)
 }
 
 /// H1. The flow through the aorta of OpenLB's example, and the share of the blood that takes
@@ -135,7 +140,17 @@ fn blood_divides_between_the_branches() {
 #[test]
 #[ignore = "physics"]
 fn blood_divides_alike_between_stair_step_walls() {
-    branches(false, OPENLB_STEPS, 0.015);
+    let Some(report) = branches(false, OPENLB_STEPS, 0.015) else {
+        return;
+    };
+    // OpenLB's functor gives a mean of 0.683 Pa and a largest value of 4.23 Pa on its wall
+    // cells. It takes the stress of the fluid cell beside the wall; ours extrapolates to the
+    // wall, so it is higher. Measured: 1.055 and 5.98 Pa. The bounds only keep it there.
+    let [mean, top] = report.wall_shear.unwrap();
+    assert!(
+        (0.95..1.2).contains(&mean) && (5.0..7.0).contains(&top),
+        "{mean} {top}"
+    );
 }
 
 /// Flow rate through a section normal to x, m³/s, and the largest velocity there, m/s.

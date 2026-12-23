@@ -1,0 +1,34 @@
+# A drop of a second fluid at rest: the law of Young and Laplace.
+# Upstream example: examples/multiComponent/youngLaplace2d
+#
+# The pressure in the drop is higher than outside by the surface tension over its radius
+# (in two dimensions): 5.2083e-5 N/m over 0.25 m.
+name = "drop2d"
+description = "A drop of a second fluid at rest"
+lattice = "D2Q9"
+
+[physics]
+length = 1.0          # edge of the domain, m
+velocity = 0.01       # a scale only: the fluids rest
+viscosity = 0.0027777777777777778   # with this the time step is the spacing over 1 m/s
+
+[numerics]
+resolution = 60
+relaxation_time = 1.0
+collision = "bgk"
+
+[domain]
+size = [1.0, 1.0]
+periodic = ["x", "y"]
+walls = "bounce_back"
+
+[fluids]
+tension = 5.2083333e-5
+
+[[fluids.drop]]
+center = [0.5, 0.5, 0.0]
+radius = 0.25
+
+[run]
+max_time = 166.7      # 10 000 steps
+interval = 16.67

@@ -12,7 +12,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+olb-case = { path = "../olb-case" }
 thiserror.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 olb-cell = { path = "../olb-cell" }

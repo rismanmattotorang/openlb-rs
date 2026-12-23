@@ -294,8 +294,11 @@ impl Case {
         if self.physics.acceleration != [0.0; 3] {
             return invalid("heat: cannot be combined with physics.acceleration");
         }
-        if !self.opening.is_empty() || !self.obstacle.is_empty() || self.vessel.is_some() {
-            return invalid("heat: openings, obstacles and vessels are not supported yet");
+        let curved = self.obstacle.iter().any(|o| o.curved());
+        if !self.opening.is_empty() || curved || self.vessel.is_some() {
+            return invalid(
+                "heat: openings, curved obstacles and vessels are not supported yet; other obstacles are insulated",
+            );
         }
         if !h.wall.is_empty() && self.domain.walls == Method::BounceBack {
             return invalid(
@@ -358,9 +361,14 @@ impl Case {
             (WALL, Some(k)) => FIRST + k as u16,
             (m, _) => m,
         });
+        let obstacles: Vec<u16> = (0..self.obstacle.len())
+            .map(|k| self.material_of(k))
+            .collect();
         lattice.set_dynamics(|r| match g.get(r) {
             FLUID => Some(DynamicsId::BULK),
             WALL => Some(DynamicsId::BOUNCE_BACK),
+            // an obstacle lets no heat through
+            m if obstacles.contains(&m) => Some(DynamicsId::BOUNCE_BACK),
             _ => None,
         });
         for (k, w) in h.wall.iter().enumerate() {

@@ -1,0 +1,49 @@
+# Small particles sink in a channel flow: the simplest form of deposition in an airway.
+# No upstream example.
+#
+# Particles without inertia that start evenly over the height H at a distance L before the
+# outlet reach the floor if they start below s H, where U H s² (3 − 2 s) = v L with the mean
+# velocity U and the settling velocity v of Stokes. Here v = U H / (2 L), so one half of the
+# particles ends on the floor and the other half leaves through the outlet.
+name = "deposition2d"
+description = "Particles that sink in a channel flow"
+lattice = "D2Q9"
+
+[physics]
+length = 1.0          # channel height, m
+velocity = 1.0        # peak velocity, m/s; the mean is 2/3
+viscosity = 0.1
+density = 1.0
+# settling velocity (density ratio − 1) g (2 r)² / (18 ν) = (2/3) / (2 · 1.8) m/s
+gravity = [0.0, -8341.675, 0.0]
+
+[numerics]
+resolution = 40
+relaxation_time = 0.8
+collision = "bgk"
+
+[domain]
+size = [2.0, 1.0]
+walls = "interpolated"
+
+[[opening]]
+face = "x-"
+velocity = [1.0, 0.0, 0.0]
+profile = "parabolic"
+
+[[opening]]
+face = "x+"
+pressure = 0.0
+
+[particles]
+count = 2000
+radius = 1e-4
+density = 1000.0
+from = [0.2, 0.0]
+to = [0.2, 1.0]
+release = 10.0
+stokes = true
+
+[run]
+max_time = 25.0
+interval = 0.5

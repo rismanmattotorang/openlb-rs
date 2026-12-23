@@ -128,6 +128,49 @@ fn heat_in_a_fluid_at_rest() {
     assert!((middle - 290.0).abs() < 0.01, "{middle}");
 }
 
+/// An insulated block between a warm and a cold wall: the heat goes around it. By symmetry the
+/// middle keeps the mean temperature; before the block the fluid is warmer than without it.
+#[test]
+fn heat_around_an_insulated_block() {
+    let text = "name = \"block\"\nlattice = \"D2Q9\"\n\
+        [physics]\nlength = 1.0\nvelocity = 0.01\nviscosity = 0.01\n\
+        [numerics]\nresolution = 16\nrelaxation_time = 0.8\ncollision = \"bgk\"\n\
+        [domain]\nsize = [1.0, 1.0]\nwalls = \"local\"\n\
+        [[obstacle]]\nshape = \"cuboid\"\norigin = [0.375, 0.25, 0.0]\nsize = [0.25, 0.5, 0.0]\n\
+        [heat]\ndiffusivity = 0.01\ninitial = 290.0\n\
+        [[heat.wall]]\nface = \"x-\"\ntemperature = 300.0\n\
+        [[heat.wall]]\nface = \"x+\"\ntemperature = 280.0\n\
+        [run]\nmax_time = 2000.0\ninterval = 1.0\nresidual = 1e-8\nseries = true\n";
+    let dir = Dir::new("block");
+    let options = Options {
+        output: Some(dir.join("out")),
+        ..Default::default()
+    };
+    let report = Case::from_toml(text).unwrap().run(&options, &mut |_| {});
+    assert!(report.unwrap().converged);
+    let series = dir.join("out/block.zarr/temperature/c");
+    let n = std::fs::read_dir(&series).unwrap().count();
+    let t = std::fs::read(series.join(format!("{}/0/0/0", n - 1))).unwrap();
+    let kelvin: Vec<f32> = (t.as_chunks::<4>().0.iter())
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    assert_eq!(kelvin.len(), 17 * 17);
+    // the first axis runs slowest in the series
+    let at = |x: usize, y: usize| f64::from(kelvin[x * 17 + y]);
+    // above the block, on the middle line
+    assert!((at(8, 14) - 290.0).abs() < 0.01, "{}", at(8, 14));
+    // mirror images about the middle
+    assert!((at(3, 8) + at(13, 8) - 580.0).abs() < 0.01);
+    // A slab without the block would have 300 − 20 · 4/16 = 295 K in its fifth column. The
+    // block holds the heat back: it is warmer there, and warmest right before the block.
+    assert!(
+        at(4, 14) > 295.5 && at(4, 8) > at(4, 14) + 1.0,
+        "{} {}",
+        at(4, 8),
+        at(4, 14)
+    );
+}
+
 /// A law that the lattice cannot follow must not turn into another fluid in silence.
 #[test]
 fn a_fluid_out_of_reach_is_refused() {

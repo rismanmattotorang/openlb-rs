@@ -64,6 +64,15 @@ enum Command {
         #[arg(long)]
         mpi: bool,
     },
+    /// Run a case for the uncertain inputs of its section [uncertainty] and show how much
+    /// its results vary
+    Uq {
+        /// Case file (TOML) without geometry files
+        case: PathBuf,
+        /// Number of threads [default: as many cores as the grid can keep busy]
+        #[arg(long, short)]
+        threads: Option<NonZeroUsize>,
+    },
     /// Fit a Herschel-Bulkley fluid to a rheometer curve and print it for a case file
     Fit {
         /// Text file with a shear rate in 1/s and a stress in Pa per line
@@ -365,6 +374,28 @@ fn summary(r: &Report) {
     if let Some(x) = r.reattachment {
         println!("reattachment       {x:.3} step heights behind the step");
     }
+    if let Some(p) = &r.particles {
+        println!(
+            "particles          {} started, {} on walls, {} still moving, left through the openings: {:?}",
+            p.count, p.deposited, p.moving, p.escaped
+        );
+    }
+    if let Some([mean, top]) = r.wall_shear {
+        println!("wall shear stress  mean {mean:.4} Pa, largest {top:.4} Pa");
+    }
+    if let Some(f) = &r.fluids {
+        println!(
+            "second fluid       {:.4} % of the fluid cells, {:.4} % at the start",
+            100.0 * f.share,
+            100.0 * f.share_at_start
+        );
+    }
+    for (k, b) in r.bodies.iter().enumerate() {
+        println!(
+            "body {k:<13} at {:?} m, velocity {:?} m/s, spin {:?} rad/s, force {:?}, torque {:?}",
+            b.position, b.velocity, b.spin, b.force, b.torque
+        );
+    }
     for f in &r.files {
         println!("wrote              {}", f.display());
     }
@@ -395,6 +426,7 @@ fn main_or_error() -> Result<(), Box<dyn Error>> {
             println!("{}: {}", case.name(), case.description());
             println!("{}", case.check()?);
         }
+        Command::Uq { case, threads } => uq(&case, threads)?,
         Command::Fit { curve } => fit(&curve)?,
         Command::Dataset {
             recipe,
@@ -548,6 +580,38 @@ fn main_or_error() -> Result<(), Box<dyn Error>> {
             &service,
             |a| a.serve(std::io::stdin().lock(), std::io::stdout().lock()),
         )??,
+    }
+    Ok(())
+}
+
+/// A study of uncertain inputs.
+fn uq(case: &std::path::Path, threads: Option<NonZeroUsize>) -> Result<(), Box<dyn Error>> {
+    let text = std::fs::read_to_string(case)?;
+    let cells = Case::from_toml(&text)?.check()?.cells;
+    let threads = threads.map_or_else(|| useful_threads(cells), NonZeroUsize::get);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()?;
+    let options = Options {
+        blocks: threads,
+        ..Options::default()
+    };
+    let mut heard = |k: usize, n: usize| eprintln!("run {k} of {n}");
+    let study = pool.install(|| olb_uq::study(&text, &options, &mut heard))?;
+    println!("inputs             {}", study.inputs.join(", "));
+    println!(
+        "{:<18} {:>14} {:>14}  share of the variance per input",
+        "result", "mean", "deviation"
+    );
+    for o in &study.outputs {
+        let shares: Vec<String> = o.sensitivity.iter().map(|s| format!("{s:.3}")).collect();
+        println!(
+            "{:<18} {:>14.6e} {:>14.6e}  {}",
+            o.name,
+            o.mean,
+            o.deviation,
+            shares.join(" ")
+        );
     }
     Ok(())
 }

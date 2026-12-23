@@ -420,7 +420,7 @@ impl Case {
         Ok(out)
     }
 
-    fn vessel_material(&self) -> u16 {
+    pub(crate) fn vessel_material(&self) -> u16 {
         match &self.vessel {
             Some(v) if v.curved() => {
                 FIRST_OPENING + (self.opening.len() + self.obstacle.len()) as u16
@@ -481,14 +481,14 @@ impl Case {
         }
     }
 
-    fn is_periodic(&self, axis: usize) -> bool {
+    pub(crate) fn is_periodic(&self, axis: usize) -> bool {
         self.domain.periodic.iter().any(|&a| a as usize == axis)
     }
 
     /// Distance from the first and the last cell of an axis to the end of the domain, in
     /// cells. A bounce-back wall acts half a cell inside its own cells; all other boundary
     /// conditions act on the cells themselves.
-    fn overhang(&self, axis: usize) -> [f64; 2] {
+    pub(crate) fn overhang(&self, axis: usize) -> [f64; 2] {
         if axis >= self.dim() || self.is_periodic(axis) {
             return [0.0; 2];
         }
@@ -670,6 +670,9 @@ impl Case {
         self.validate_obstacles()?;
         self.validate_liquid()?;
         self.validate_refine()?;
+        self.validate_cloud()?;
+        self.validate_bodies()?;
+        self.validate_fluids()?;
         let n = &self.numerics;
         if !(n.smagorinsky.is_finite()
             && n.smagorinsky >= 0.0

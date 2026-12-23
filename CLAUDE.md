@@ -33,6 +33,7 @@ cargo run --release --bin olb -- serve --studio apps/studio/dist
 cargo xtask gate-gui             # format, clippy, tests of apps/gui, its page in headless Chrome
 cargo xtask web                  # build that page into apps/gui/dist
 cargo xtask app                  # macOS app with its Dock icon, apps/gui/target/openlb-rs.app
+cargo run --release --bin olb -- uq <case.toml>   # a case with a section [uncertainty]
 cd paper && tectonic openlb-rs.tex
 ```
 

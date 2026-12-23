@@ -34,6 +34,15 @@ pub struct Case {
     pub(crate) opening: Vec<Opening>,
     /// A liquid with a free surface; the rest of the domain is gas.
     pub(crate) liquid: Option<Liquid>,
+    /// Inputs that are not known exactly. A run ignores them; `olb uq` runs the case for them.
+    pub(crate) uncertainty: Option<Uncertainty>,
+    /// A second fluid that does not mix with the first.
+    pub(crate) fluids: Option<Fluids>,
+    /// Rigid bodies that move in the fluid.
+    #[serde(default)]
+    pub(crate) body: Vec<Solid>,
+    /// Small particles that the flow carries.
+    pub(crate) particles: Option<Cloud>,
     /// A box with a grid twice as fine.
     pub(crate) refine: Option<Region>,
     /// This case is the finer grid of another one: its grid covers this box and nothing else.
@@ -75,6 +84,10 @@ pub(crate) struct Physics {
     /// Density, kg/m³.
     #[serde(default = "one")]
     pub density: f64,
+    /// Gravity, m/s², for particles and bodies: it acts on them as far as their density differs
+    /// from that of the fluid. The fluid itself does not feel it; `acceleration` does that.
+    #[serde(default)]
+    pub gravity: [f64; 3],
     /// Body force per unit mass, m/s².
     #[serde(default)]
     pub acceleration: [f64; 3],
@@ -280,6 +293,123 @@ pub(crate) struct Liquid {
     /// More liquid, in boxes.
     #[serde(default, rename = "box")]
     pub boxes: Vec<Region>,
+}
+
+/// Spheres much smaller than a cell. The flow carries them and does not feel them. One that
+/// touches a wall or an obstacle stays there; one that reaches an opening leaves.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Cloud {
+    /// How many.
+    pub count: usize,
+    /// Radius, m.
+    pub radius: f64,
+    /// Density of the spheres, kg/m³; that of the fluid is `physics.density`.
+    pub density: f64,
+    /// The box in which they start, spread evenly and with the velocity of the fluid, m.
+    pub from: Vec<f64>,
+    pub to: Vec<f64>,
+    /// When they start, s.
+    #[serde(default)]
+    pub release: f64,
+    /// Resistance after Stokes instead of Schiller and Naumann.
+    #[serde(default)]
+    pub stokes: bool,
+}
+
+/// A rigid body in the fluid: a sphere (a disc in two dimensions) with `radius` or a box with
+/// `size`. With `density` it is free: the fluid and `physics.gravity` move it. With `velocity`
+/// or `spin` it keeps them, whatever the fluid does. Bodies do not feel each other or walls.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Solid {
+    /// Centre of mass at the start, m.
+    pub center: [f64; 3],
+    /// Radius of a sphere, m.
+    pub radius: Option<f64>,
+    /// Edges of a box, m.
+    pub size: Option<[f64; 3]>,
+    /// Density, kg/m³.
+    pub density: Option<f64>,
+    /// Velocity, m/s.
+    pub velocity: Option<[f64; 3]>,
+    /// Angular velocity, rad/s.
+    pub spin: Option<[f64; 3]>,
+}
+
+/// Two fluids of the same density and viscosity that do not mix, after the free-energy model.
+/// The domain is full of the first one; drops and boxes hold the second one.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Fluids {
+    /// Surface tension, N/m.
+    pub tension: f64,
+    /// Contact angle on walls, measured in the first fluid, degrees.
+    #[serde(default = "right_angle")]
+    pub angle: f64,
+    /// Half the width of the interface, in cells.
+    #[serde(default = "interface")]
+    pub width: f64,
+    /// How fast the fluids part, in lattice units.
+    #[serde(default = "one")]
+    pub mobility: f64,
+    /// Spheres (discs in two dimensions) of the second fluid.
+    #[serde(default)]
+    pub drop: Vec<Drop>,
+    /// Boxes of the second fluid.
+    #[serde(default, rename = "box")]
+    pub boxes: Vec<Region>,
+}
+
+fn right_angle() -> f64 {
+    90.0
+}
+
+fn interface() -> f64 {
+    1.5
+}
+
+/// A sphere, m.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Drop {
+    pub center: [f64; 3],
+    pub radius: f64,
+}
+
+/// A study of uncertain inputs with polynomial chaos.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Uncertainty {
+    /// Highest degree of the polynomials.
+    #[serde(default = "second_degree")]
+    pub order: usize,
+    /// Runs per input; more than `order`.
+    #[serde(default = "three_points")]
+    pub points: usize,
+    /// The inputs.
+    pub input: Vec<Uncertain>,
+}
+
+fn second_degree() -> usize {
+    2
+}
+
+fn three_points() -> usize {
+    3
+}
+
+/// A number of the case file that is not known exactly.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Uncertain {
+    /// Where it stands in the file: section and name with dots between them, and a number for
+    /// a place in a list, such as `physics.viscosity` or `physics.gravity.1`.
+    pub key: String,
+    /// Lower and upper bound, if all values between them are equally likely.
+    pub uniform: Option<[f64; 2]>,
+    /// Mean and standard deviation of a normal distribution.
+    pub normal: Option<[f64; 2]>,
 }
 
 /// A box along the axes, m.
@@ -495,6 +625,11 @@ pub(crate) enum Reference {
 }
 
 impl Case {
+    /// The study of uncertain inputs that the case asks for.
+    pub fn uncertainty(&self) -> Option<&Uncertainty> {
+        self.uncertainty.as_ref()
+    }
+
     /// Parse a case file. Unknown keys are errors. A case that names other files needs
     /// [`from_file`](Self::from_file).
     pub fn from_toml(text: &str) -> Result<Self, CaseError> {
@@ -604,6 +739,7 @@ impl Case {
                 self.run.interval,
                 self.run.start_up,
                 (&self.rheology, &self.heat, &self.vessel),
+                (&self.particles, &self.body, &self.fluids),
                 self.files
                     .0
                     .values()
@@ -616,7 +752,10 @@ impl Case {
         if self.lattice == Lattice::D2Q9 { 2 } else { 3 }
     }
     pub(crate) fn forced(&self) -> bool {
-        self.physics.acceleration != [0.0; 3] || self.buoyant() || self.liquid.is_some()
+        self.physics.acceleration != [0.0; 3]
+            || self.buoyant()
+            || self.liquid.is_some()
+            || self.fluids.is_some()
     }
     pub(crate) fn buoyant(&self) -> bool {
         let push = |h: &Heat| h.expansion != 0.0 && h.gravity != [0.0; 3];

@@ -176,7 +176,12 @@ impl Case {
             if observer.wants_frame() {
                 grids.restrict();
                 if let Some(flow) = grids.level(0).view() {
-                    observer.frame(self.frame(&s, &flow, None, observer.frame_cells()));
+                    observer.frame(self.frame(
+                        &s,
+                        &flow,
+                        &Default::default(),
+                        observer.frame_cells(),
+                    ));
                 }
             }
         }
@@ -187,15 +192,15 @@ impl Case {
         if let Some(flow) = &flow
             && observer.frame_cells() > 0
         {
-            observer.frame(self.frame(&s, flow, None, observer.frame_cells()));
+            observer.frame(self.frame(&s, flow, &Default::default(), observer.frame_cells()));
         }
         let mut files = Vec::new();
         if let (Some(dir), Some(flow), Some(detail)) = (&o.output, &flow, &detail) {
             std::fs::create_dir_all(dir)?;
             let whole = dir.join(format!("{}.vti", self.name));
             let part = dir.join(format!("{}_fine.vti", self.name));
-            self.write_image(&s, flow, None, None, &whole)?;
-            inner.write_image(&fine, detail, None, None, &part)?;
+            self.write_image(&s, flow, None, &Default::default(), &whole)?;
+            inner.write_image(&fine, detail, None, &Default::default(), &part)?;
             files.extend([whole, part]);
         }
         let cells = grids.level(0).statistics().cells + 2 * grids.level(1).statistics().cells;
@@ -210,6 +215,10 @@ impl Case {
             force: measure(grids.level(1))
                 .map(|now| self.force(&s.converter, now, &history, last_change)),
             reattachment: None,
+            particles: None,
+            bodies: Vec::new(),
+            fluids: None,
+            wall_shear: None,
             elapsed,
             mlups: cells as f64 * done as f64 / elapsed.as_secs_f64().max(1e-9) / 1e6,
             files,

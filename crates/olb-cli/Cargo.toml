@@ -23,6 +23,7 @@ olb-cosmo = { path = "../olb-cosmo" }
 olb-data = { path = "../olb-data" }
 olb-ml = { path = "../olb-ml" }
 olb-serve = { path = "../olb-serve" }
+olb-uq = { path = "../olb-uq" }
 clap.workspace = true
 rayon.workspace = true
 tokio.workspace = true

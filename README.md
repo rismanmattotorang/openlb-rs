@@ -99,9 +99,13 @@ More in [`cases/`](cases): channels with exact solutions, a cylinder with drag, 
 - `[vessel]` makes a pipe, an STL body or a labelled NIfTI scan the space in which the fluid flows.
 - `[liquid]` fills a part of the domain with a liquid that has a free surface; gravity is `physics.acceleration`.
 - `[refine]` gives a box a grid twice as fine, for example around a body.
+- `[particles]` releases small particles and counts where they end: on walls or through which opening.
+- `[[body]]` puts a rigid sphere or box into the fluid, free or driven.
+- `[fluids]` adds a second fluid that does not mix with the first, with surface tension and contact angle.
+- `[uncertainty]` names inputs that are not known exactly; `olb uq case.toml` shows how much the results vary with them.
 - `series = true` writes a time series in the Zarr format, which Python reads directly.
 
-Examples: [blood between plates](cases/blood_channel2d.toml), [cream in a filling pipe](cases/cream_pipe3d.toml), [a heated cavity](cases/natural_convection2d.toml), [a sloshing liquid](cases/sloshing2d.toml). As a library, openlb-rs also offers indices of the wall shear stress, pulsating flow, and permeation through a brick-and-mortar model of the skin.
+Examples: [blood between plates](cases/blood_channel2d.toml), [cream in a filling pipe](cases/cream_pipe3d.toml), [a heated cavity](cases/natural_convection2d.toml), [a sloshing liquid](cases/sloshing2d.toml), [particles that settle](cases/deposition2d.toml), [a sinking disc](cases/sinking_disc2d.toml), [a drop of a second fluid](cases/drop2d.toml). As a library, openlb-rs also offers indices of the wall shear stress, pulsating flow, and permeation through a brick-and-mortar model of the skin.
 
 ### Desktop and browser
 
@@ -167,6 +171,9 @@ Every line below comes from a command you can run.
 | Drops at a T-junction | area within 11 % of Garstecki's law at two flow ratios; 15 % of a drop dissolves on the way | `cargo xtask gate` |
 | Sloshing wave and drops with a free surface | frequency within 2 %; pressure in a drop within 0.6 % in 2-D and 4 % in 3-D | `cargo xtask gate` |
 | The same wave from a case file | frequency 1.9 % below that of small waves | `olb run cases/sloshing2d.toml` |
+| Particles that settle in a channel | 988 of 2000 on the floor; exact: one half | `olb run cases/deposition2d.toml` |
+| A disc that sinks between walls | final velocity within 5 % of Faxén's drag law | `olb run cases/sinking_disc2d.toml` |
+| A drop of a second fluid | pressure 2.8 % above Young and Laplace | `olb run cases/drop2d.toml` |
 | Lag time of a membrane | second order; 0.15 % from the exact value on 32 cells | `cargo test -p olb-cosmo` |
 | Processes do not matter | bitwise, on 1 to 4 processes; whole cases with all their files on 1 to 3 | threads: `cargo test -p olb-couplings -p olb-case`; MPI: CI job `mpi` |
 | Speed on one core | 1.03 to 1.29 times OpenLB SIMD | `cargo xtask bench P1 0 64 128` |

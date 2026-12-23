@@ -138,12 +138,41 @@ pub struct Report {
     /// Distance between a step and the point where the flow returns to the floor, in step
     /// heights.
     pub reattachment: Option<f64>,
+    /// What became of the particles.
+    pub particles: Option<crate::ParticleReport>,
+    /// Mean and largest shear stress on the wall of the vessel, Pa. Only runs in one process
+    /// measure it. With the Smagorinsky model the eddy viscosity is missing from it.
+    pub wall_shear: Option<[f64; 2]>,
+    /// The two fluids at the end.
+    pub fluids: Option<crate::FluidsReport>,
+    /// The bodies at the end.
+    pub bodies: Vec<crate::BodyReport>,
     /// Wall-clock time of the time loop.
     pub elapsed: Duration,
     /// Million updates of non-solid cells per second.
     pub mlups: f64,
     /// Written files.
     pub files: Vec<PathBuf>,
+}
+
+/// The share of a cell that something fills.
+type Share<'a> = Box<dyn Fn([i32; 3]) -> f32 + 'a>;
+/// A density from the place and the density of the flow.
+type Gauge<'a> = Box<dyn Fn([i32; 3], f64) -> f64 + 'a>;
+
+/// What a case with a liquid or with two fluids adds to pictures and files.
+#[derive(Default)]
+pub(crate) struct Extra<'a> {
+    /// Name of a field, and the share of a cell that the liquid or the second fluid fills.
+    pub share: Option<(&'static str, Share<'a>)>,
+    /// The density that stands for the pressure of a cell, from the density of its flow.
+    pub pressure: Option<Gauge<'a>>,
+}
+
+impl Extra<'_> {
+    fn density(&self, r: [i32; 3], rho: f64) -> f64 {
+        self.pressure.as_ref().map_or(rho, |f| f(r, rho))
+    }
 }
 
 /// Fields over time.
@@ -214,6 +243,9 @@ impl Case {
                     Model::ConstRhoBgk => olb_lattice::Model::ConstRhoBgk,
                     Model::Rlb => olb_lattice::Model::Rlb,
                 };
+                if self.has_bodies() {
+                    return s.spread(Box::new(olb_lattice::Homogenised), params);
+                }
                 match D::kernel(model, forced) {
                     Some(k) => k,
                     None => return invalid("this collision model has no forced variant"),
@@ -286,6 +318,50 @@ impl Case {
         }
         lattice.initialize();
         Ok(lattice)
+    }
+
+    /// Mean and largest shear stress on the wall of the vessel, Pa.
+    fn wall_shear<R: Float, D: Scheme<R>>(
+        &self,
+        s: &Setup,
+        lattice: &SuperLattice<R, D>,
+    ) -> Option<[f64; 2]> {
+        self.vessel.as_ref()?;
+        if s.processes.size() > 1 {
+            return None;
+        }
+        let (g, c) = (&s.geometry, &s.converter);
+        // between a cell and the wall lies half a cell, on average also for curved walls
+        let wall = olb_functors::WallShear::new(g, self.vessel_material(), FLUID, 0.5);
+        let stress = wall.stress(lattice, |r| g.get(r) == FLUID, c.omega());
+        let unit = c.conversion_pressure().si();
+        let size = |t: &[f64; 3]| unit * t.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let (mut sum, mut top) = (0.0, 0.0f64);
+        for t in &stress {
+            sum += size(t);
+            top = top.max(size(t));
+        }
+        (!stress.is_empty()).then(|| [sum / stress.len() as f64, top])
+    }
+
+    /// The additions to pictures and files.
+    fn extra<'a, R: Float, D: Scheme<R>>(
+        surface: Option<&'a FreeSurface<R>>,
+        phases: Option<&'a crate::phases::Phases<R, D>>,
+    ) -> Extra<'a> {
+        let mut extra = Extra::default();
+        if let Some(f) = surface {
+            let part = move |r| match f.content(r) != Content::Solid {
+                true => f.fill(r).to_f64() as f32,
+                false => 0.0,
+            };
+            extra.share = Some(("liquid", Box::new(part)));
+        }
+        if let Some(p) = phases {
+            extra.share = Some(("second_fluid", Box::new(move |r| Self::second(p, r) as f32)));
+            extra.pressure = Some(Box::new(move |r, rho| Self::density_of_pressure(p, r, rho)));
+        }
+        extra
     }
 
     /// Steps between two changes of the inflow during the start-up, and the last change.
@@ -391,6 +467,10 @@ impl Case {
             return invalid("a case with a liquid can neither resume nor start from a prediction");
         }
         let mut surface = self.surface(&s, &mut lattice)?;
+        let resumed = o.resume.is_some() || o.start.is_some();
+        let mut phases = self.phases(&s, &mut lattice, resumed)?;
+        let mut solids = self.solids(&s, o.resume.is_some() || o.start.is_some())?;
+        let mut swarm = self.swarm(&s, o.resume.is_some() || o.start.is_some())?;
         let mut heat = self.thermal::<R, D::Heat>(&s)?;
         let mut context = Context {
             fingerprint: self.fingerprint(),
@@ -468,6 +548,9 @@ impl Case {
                 history.extend(measure(&lattice));
             }
             let report = (now + 1).is_multiple_of(interval) || now + 1 == steps;
+            if let Some(solids) = &mut solids {
+                solids.bodies.apply(&mut lattice)?;
+            }
             if report {
                 lattice.step_with_statistics();
             } else {
@@ -475,6 +558,12 @@ impl Case {
             }
             if let Some(f) = &mut surface {
                 f.apply(&mut lattice);
+            }
+            if let Some(p) = &mut phases {
+                self.step_phases(&mut lattice, p)?;
+            }
+            if let Some(swarm) = &mut swarm {
+                self.move_particles(&s, swarm, &lattice);
             }
             if let Some(t) = &mut heat {
                 t.lattice.step();
@@ -518,6 +607,9 @@ impl Case {
                     self.write_entry(&s, &flow, warmth.as_ref(), series)?;
                 }
             }
+            if let Some(solids) = &mut solids {
+                self.note_bodies(&s, solids, &lattice);
+            }
             observer.progress(&Progress {
                 step: lattice.steps(),
                 steps,
@@ -529,7 +621,8 @@ impl Case {
             if all.agree(observer.wants_frame().into()) != 0.0
                 && let Some(flow) = lattice.view()
             {
-                observer.frame(self.frame(&s, &flow, surface.as_ref(), observer.frame_cells()));
+                let extra = Self::extra(surface.as_ref(), phases.as_ref());
+                observer.frame(self.frame(&s, &flow, &extra, observer.frame_cells()));
             }
         }
         let elapsed = start.elapsed();
@@ -538,7 +631,8 @@ impl Case {
         if let Some(flow) = flow
             && observer.frame_cells() > 0
         {
-            observer.frame(self.frame(&s, flow, surface.as_ref(), observer.frame_cells()));
+            let extra = Self::extra(surface.as_ref(), phases.as_ref());
+            observer.frame(self.frame(&s, flow, &extra, observer.frame_cells()));
         }
         let updates = lattice.statistics().cells as f64 * (lattice.steps() - first + trial) as f64;
         let mut files = Vec::new();
@@ -548,12 +642,23 @@ impl Case {
             let mut file: Box<dyn Write> = Box::new(std::io::sink());
             if let Some(flow) = flow {
                 std::fs::create_dir_all(dir)?;
-                self.write_image(&s, flow, warmth, surface.as_ref(), &vti)?;
+                let extra = Self::extra(surface.as_ref(), phases.as_ref());
+                self.write_image(&s, flow, warmth, &extra, &vti)?;
                 file = Box::new(BufWriter::new(File::create(&checkpoint)?));
             }
             olb_io::save(&lattice, &context, &mut file)?;
             if let Some(t) = &heat {
                 olb_io::save(&t.lattice, &context, &mut file)?;
+            }
+            if let Some(solids) = solids.as_ref().filter(|_| first_process) {
+                let path = dir.join(format!("{}_bodies.csv", self.name));
+                self.write_bodies(solids, &path)?;
+                files.push(path);
+            }
+            if let Some(swarm) = &swarm {
+                let path = dir.join(format!("{}_particles.csv", self.name));
+                self.write_particles(&s, swarm, &path)?;
+                files.push(path);
             }
             if first_process {
                 files.extend([vti, checkpoint]);
@@ -571,6 +676,12 @@ impl Case {
             force: measure(&lattice)
                 .map(|now| self.force(&s.converter, now, &history, first.max(last_change))),
             reattachment: flow.and_then(|f| self.reattachment(&s, f)),
+            particles: swarm.as_ref().map(|w| self.particle_report(w)),
+            wall_shear: self.wall_shear(&s, &lattice),
+            fluids: phases.as_ref().map(|p| self.fluids_report(&s, p)),
+            bodies: solids
+                .as_ref()
+                .map_or(Vec::new(), |b| self.body_reports(&s, b)),
             elapsed,
             mlups: updates / elapsed.as_secs_f64().max(1e-9) / 1e6,
             files,
@@ -806,7 +917,7 @@ impl Case {
         &self,
         s: &Setup,
         lattice: &View<R, D>,
-        surface: Option<&FreeSurface<R>>,
+        extra: &Extra<'_>,
         cells: usize,
     ) -> Frame {
         let (g, c) = (s.geometry.grid(), &s.converter);
@@ -819,16 +930,16 @@ impl Case {
             (0..size[1])
                 .flat_map(move |y| (0..size[0]).map(move |x| [x, y, z].map(|v| (v * every) as i32)))
         }) {
-            if let Some(f) = surface {
-                let wet = f.content(r) != Content::Solid;
-                liquid.push(if wet { f.fill(r).to_f64() as f32 } else { 0.0 });
+            if let Some((_, share)) = &extra.share {
+                liquid.push(share(r));
             }
             let m = s.geometry.get(r);
             let open = (FIRST_OPENING..FIRST_OPENING + self.opening.len() as u16).contains(&m);
             if m == FLUID || open {
                 let (rho, u) = lattice.rho_u(r);
+                let rho = extra.density(r, rho.to_f64());
                 velocity.push(u.map(|u| c.phys_velocity(u.to_f64()).si() as f32));
-                pressure.push(c.pressure_from_density(rho.to_f64()).si() as f32);
+                pressure.push(c.pressure_from_density(rho).si() as f32);
             } else {
                 velocity.push([0.0; 3]);
                 pressure.push(f32::NAN);
@@ -914,15 +1025,16 @@ impl Case {
         s: &Setup,
         lattice: &View<R, D>,
         heat: Option<&Warmth<R, D::Heat>>,
-        surface: Option<&FreeSurface<R>>,
+        extra: &Extra<'_>,
         path: &std::path::Path,
     ) -> Result<(), CaseError> {
         let (g, c) = (s.geometry.grid(), &s.converter);
         let (mut velocity, mut pressure) = (Vec::new(), Vec::new());
         for r in g.iter() {
             let (rho, u) = lattice.rho_u(r);
+            let rho = extra.density(r, rho.to_f64());
             velocity.push(u.map(|u| c.phys_velocity(u.to_f64()).si() as f32));
-            pressure.push(c.pressure_from_density(rho.to_f64()).si() as f32);
+            pressure.push(c.pressure_from_density(rho).si() as f32);
         }
         let writer = VtiWriter {
             size: g.size(),
@@ -937,16 +1049,8 @@ impl Case {
         if let Some(t) = heat {
             fields.push(Field::Scalar("temperature", temperature(s, t)));
         }
-        if let Some(f) = surface {
-            let wet = |r| f.content(r) != Content::Solid;
-            let part = |r| {
-                if wet(r) {
-                    f.fill(r).to_f64() as f32
-                } else {
-                    0.0
-                }
-            };
-            fields.push(Field::Scalar("liquid", g.iter().map(part).collect()));
+        if let Some((name, share)) = &extra.share {
+            fields.push(Field::Scalar(name, g.iter().map(share).collect()));
         }
         if self.rheology.is_some() {
             // kinematic, m²/s
