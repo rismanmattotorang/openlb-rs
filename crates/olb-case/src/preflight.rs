@@ -4,14 +4,17 @@
 use crate::model::{Case, Face, Method, Model, Obstacle, Opening, Precision, Profile, Reference};
 use crate::{CaseError, invalid};
 use olb_boundary::{Boundary, Bouzidi, check_boundary};
-use olb_core::UnitConverter;
+use olb_cell::Params;
+use olb_comm::{Communicator, Solo};
 use olb_core::units::{Density, Length, Pressure, Velocity, Viscosity};
+use olb_core::{Float, UnitConverter};
 use olb_descriptor::{D2Q5, D2Q9, D3Q7, D3Q19, D3Q27, Descriptor};
 use olb_geometry::{
     CuboidDecomposition, Indicator, Mask, Mesh, Point, Shape, SuperGeometry, Surface,
 };
-use olb_lattice::LatticeSpec;
+use olb_lattice::{BlockSpec, BulkKernel, LatticeSpec, SuperLattice};
 use std::fmt;
+use std::sync::Arc;
 
 /// Material numbers that the runner uses.
 pub(crate) const FLUID: u16 = 1;
@@ -97,6 +100,32 @@ pub(crate) struct Setup {
     pub geometry: SuperGeometry,
     pub lattice: LatticeSpec,
     pub bodies: Vec<CurvedBody>,
+    pub processes: Arc<dyn Communicator>,
+}
+
+impl Setup {
+    /// An empty lattice on the grid, spread over the processes so that everyone holds about
+    /// the same number of cells, in blocks that follow each other.
+    pub fn spread<R: Float, D: Descriptor>(
+        &self,
+        kernel: Box<dyn BulkKernel<R, D>>,
+        params: Params<R>,
+    ) -> Result<SuperLattice<R, D>, CaseError> {
+        let spec = self.lattice.clone();
+        let cells = |b: &BlockSpec| b.size.iter().product::<usize>();
+        let all: usize = spec.blocks.iter().map(cells).sum();
+        let mut before = 0;
+        let rank_of = spec.blocks.iter().map(|b| {
+            // the process that owns the middle cell of the block
+            let middle = 2 * before + cells(b);
+            before += cells(b);
+            middle * self.processes.size() / (2 * all)
+        });
+        let rank_of = rank_of.collect();
+        let processes = self.processes.clone();
+        let lattice = SuperLattice::distributed(kernel, spec, params, processes, rank_of);
+        Ok(lattice?)
+    }
 }
 
 /// A body whose wall lies between the cells.
@@ -167,7 +196,7 @@ impl Obstacle {
     /// The body as a formula; `None` if it comes from a file.
     fn shape(&self) -> Option<Shape> {
         Some(match *self {
-            Self::Stl { .. } | Self::Mask { .. } => return None,
+            Self::Stl { .. } | Self::Mask { .. } | Self::Revolution { .. } => return None,
             Self::Cuboid { origin, size } => Shape::Cuboid {
                 origin: point(origin),
                 extent: point(size),
@@ -247,6 +276,21 @@ impl Case {
                     by: std::array::from_fn(|d| offset[d] + half[d]),
                     body: (mask, *label),
                 }));
+            }
+            Obstacle::Revolution { from, profile, .. } => {
+                let [mut start, mut end] = [profile[0], profile[profile.len() - 1]];
+                // an end on or beyond a face is an opening: move it out of the way
+                let [low, high] = [start[0] + from[0], end[0] + from[0]];
+                if low <= 0.0 {
+                    start[0] -= 4.0 * dx;
+                }
+                if high >= self.domain.size[0] {
+                    end[0] += 4.0 * dx;
+                }
+                let whole: Vec<_> = [&[start], &profile[..], &[end]].concat();
+                let body = Mesh::revolution(point(*from), &whole);
+                let body = body.map_err(|e| CaseError::Invalid(format!("revolution: {e}")))?;
+                return Ok(Box::new(Moved { body, by: [0.0; 3] }));
             }
             _ => {}
         }
@@ -816,6 +860,18 @@ impl Case {
                     }
                     finite(center) && positive(*radius)
                 }
+                Obstacle::Revolution { from, profile, .. } => {
+                    let ordered = profile.windows(2).all(|p| p[0][0] <= p[1][0]);
+                    let real = profile.iter().all(|p| p[0].is_finite() && positive(p[1]));
+                    let long =
+                        (profile.first().zip(profile.last())).is_some_and(|(a, b)| a[0] < b[0]);
+                    self.dim() == 3
+                        && profile.len() <= 10_000
+                        && finite(from)
+                        && ordered
+                        && real
+                        && long
+                }
                 Obstacle::Stl { unit, offset, .. } => positive(*unit) && finite(offset),
                 Obstacle::Mask { offset, .. } => finite(offset),
                 Obstacle::Cylinder {
@@ -824,7 +880,7 @@ impl Case {
             };
             if !ok {
                 return invalid(format!(
-                    "obstacle {k}: positions must be finite, sizes and radii positive, and a cylinder needs two different ends"
+                    "obstacle {k}: positions must be finite, sizes and radii positive, a cylinder needs two different ends, and a revolution needs D3Q19 or D3Q27 and a profile in ascending order"
                 ));
             }
         }
@@ -840,8 +896,26 @@ impl Case {
             .map(|v| Velocity::new(v[0]))
     }
 
-    /// Build units, grid and materials.
+    /// Build units, grid and materials for one process.
     pub(crate) fn setup(&self, blocks: usize) -> Result<Setup, CaseError> {
+        self.setup_on(blocks, Arc::new(Solo))
+    }
+
+    /// Grid and geometry, with a number of blocks for every process.
+    pub(crate) fn setup_on(
+        &self,
+        blocks: usize,
+        processes: Arc<dyn Communicator>,
+    ) -> Result<Setup, CaseError> {
+        // all processes have to build the same grid, whatever their machines are like
+        let run = (self.run.max_time, self.run.residual, self.run.series);
+        let mine = olb_io::fingerprint(&format!("{} {run:?}", self.fingerprint()));
+        // 52 bits fit into the number that `agree` passes on
+        let mine = (mine >> 12) as f64;
+        if processes.agree(mine) != mine {
+            return Err(CaseError::Processes(processes.rank()));
+        }
+        let blocks = processes.agree(blocks.max(1) as f64) as usize * processes.size();
         let converter = self.converter()?;
         self.validate(&converter)?;
         let dim = self.dim();
@@ -861,7 +935,7 @@ impl Case {
         let grid =
             CuboidDecomposition::covering(dim, point(origin), point(extent), converter.dx())?
                 .with_periodicity(is_periodic)
-                .split_evenly(blocks.max(1))?;
+                .split_evenly(blocks)?;
         let mut g = SuperGeometry::new(grid);
         g.rename(0, WALL);
         g.rename_interior(WALL, FLUID, 1);
@@ -950,6 +1024,7 @@ impl Case {
             geometry: g,
             lattice,
             bodies: self.curved_bodies(dx)?,
+            processes,
         })
     }
 

@@ -31,5 +31,8 @@ olb-platform-simd = { path = "../olb-platform-simd" }
 rayon.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+olb-codegen = { path = "../olb-codegen" }
+
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1", features = ["time"] }

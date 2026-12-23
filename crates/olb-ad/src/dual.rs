@@ -152,9 +152,11 @@ impl<const N: usize> Float for Dual<N> {
     fn to_f64(self) -> f64 {
         self.value
     }
-    fn write_le(self, out: &mut Vec<u8>) {
-        self.value.write_le(out);
-        self.slope.iter().for_each(|s| s.write_le(out));
+    fn put_le(self, out: &mut [u8]) {
+        let values = std::iter::once(self.value).chain(self.slope);
+        let (places, _) = out.as_chunks_mut::<{ f64::BYTES }>();
+        let pairs = places.iter_mut().zip(values);
+        pairs.for_each(|(place, v)| v.put_le(place));
     }
     fn read_le(b: &[u8]) -> Option<Self> {
         if b.len() != Self::BYTES {

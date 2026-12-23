@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The time loop.
 
-use crate::fluid::{Scheme, Thermal};
+use crate::fluid::{Scheme, Thermal, Warmth};
 use crate::model::{Lattice, Method, Model, Obstacle, Optimiser, Precision, Profile, Reference};
 use crate::observe::{Frame, Listener, Observer};
 use crate::preflight::{
@@ -10,6 +10,7 @@ use crate::preflight::{
 use crate::{Case, CaseError, invalid};
 use olb_boundary::{Bouzidi, set_boundary, set_bulk};
 use olb_cell::Params;
+use olb_comm::{Communicator, Solo};
 use olb_core::units::{Acceleration, Length, Pressure, Time, Velocity};
 use olb_core::{Float, UnitConverter};
 use olb_descriptor::{D2Q9, D3Q19, D3Q27, Descriptor};
@@ -18,9 +19,9 @@ use olb_functors::{
     Channel, ErrorNorms, GHIA_RE100, MomentumExchange, Oscillation, coefficients, poiseuille_plane,
 };
 use olb_io::{Context, Field, VtiWriter, ZarrSeries};
-use olb_lattice::{BulkKernel, GeneralisedNewtonian, LatticeSpec, Order, SuperLattice};
+use olb_lattice::{BulkKernel, GeneralisedNewtonian, Order, SuperLattice, View};
 use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,8 +31,12 @@ use std::time::{Duration, Instant};
 /// oscillation of a force is evaluated from the restart on.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Number of blocks; one per thread is a good choice.
+    /// Number of blocks of every process; one per thread is a good choice.
     pub blocks: usize,
+    /// The processes that share the run. All of them run the same case with the same options.
+    /// The first one measures and writes files; the others report only what all of them
+    /// know. If one fails alone, the caller must end the others.
+    pub processes: Arc<dyn Communicator>,
     /// Directory for `<name>.vti` and `<name>.ckpt`.
     pub output: Option<PathBuf>,
     /// Checkpoint to continue from.
@@ -64,6 +69,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             blocks: 1,
+            processes: Arc::new(Solo),
             output: None,
             resume: None,
             start: None,
@@ -149,16 +155,16 @@ struct Series {
 }
 
 /// Temperature of all cells in lattice units, where the walls span at most one unit.
-fn lattice_temperature<R: Float, H: Descriptor>(s: &Setup, t: &Thermal<R, H>) -> Vec<f64> {
+fn lattice_temperature<R: Float, H: Descriptor>(s: &Setup, t: &Warmth<R, H>) -> Vec<f64> {
     let cells = s.geometry.grid().iter();
-    cells.map(|r| t.lattice.rho_u(r).0.to_f64()).collect()
+    cells.map(|r| t.view.rho_u(r).0.to_f64()).collect()
 }
 
 /// Temperature of all cells in K.
-fn temperature<R: Float, H: Descriptor>(s: &Setup, t: &Thermal<R, H>) -> Vec<f32> {
+fn temperature<R: Float, H: Descriptor>(s: &Setup, t: &Warmth<R, H>) -> Vec<f32> {
     let cells = s.geometry.grid().iter();
     // insulated walls store no temperature; the neutral one hides them
-    let at = |r| t.scale.kelvin(t.lattice.rho_u(r).0.to_f64()) as f32;
+    let at = |r| t.scale.kelvin(t.view.rho_u(r).0.to_f64()) as f32;
     cells.map(at).collect()
 }
 
@@ -193,12 +199,11 @@ impl Case {
     /// An empty lattice with the collision model of the case.
     fn lattice<R: Float, D: Scheme<R>>(
         &self,
-        c: &UnitConverter,
-        spec: LatticeSpec,
+        s: &Setup,
         params: Params<R>,
     ) -> Result<SuperLattice<R, D>, CaseError> {
         let forced = self.forced();
-        let kernel: Box<dyn BulkKernel<R, D>> = match self.law(c) {
+        let kernel: Box<dyn BulkKernel<R, D>> = match self.law(&s.converter) {
             Some(rheology) => Box::new(GeneralisedNewtonian { rheology, forced }),
             None => {
                 let model = match self.numerics.collision {
@@ -214,7 +219,7 @@ impl Case {
                 }
             }
         };
-        Ok(SuperLattice::with_kernel(kernel, spec, params)?)
+        s.spread(kernel, params)
     }
 
     /// Position between two opposite walls: 0 and 1 are where the velocity vanishes.
@@ -234,7 +239,7 @@ impl Case {
         let mut params = Params::new(R::from_f64(c.omega()));
         params.smagorinsky = R::from_f64(self.numerics.smagorinsky);
         params.magic = R::from_f64(self.numerics.magic);
-        let mut lattice = self.lattice::<R, D>(c, s.lattice.clone(), params)?;
+        let mut lattice = self.lattice::<R, D>(s, params)?;
         lattice.order = Order::Deterministic;
         lattice.backend.fast = self.numerics.optimiser == Optimiser::Fast;
         set_bulk(&mut lattice, g, FLUID);
@@ -313,6 +318,15 @@ impl Case {
                     let [lo, hi] = span[a].map(f64::from);
                     (f64::from(r[a]) - lo + gap) / (hi - lo + 2.0 * gap)
                 };
+                // centre and squared radius of the circle with the area of the opening
+                let count = own().count() as f64;
+                let centre: [f64; 3] =
+                    std::array::from_fn(|a| own().map(|r| f64::from(r[a])).sum::<f64>() / count);
+                let square = if self.dim() == 3 {
+                    count / std::f64::consts::PI
+                } else {
+                    count * count / 4.0
+                };
                 lattice.define_velocity(|r| {
                     if g.get(r) != material {
                         return None;
@@ -324,6 +338,11 @@ impl Case {
                             .map(|a| across(r, a))
                             .map(|x| 4.0 * x * (1.0 - x))
                             .product(),
+                        Profile::Round => {
+                            let away: f64 =
+                                (0..3).map(|a| (f64::from(r[a]) - centre[a]).powi(2)).sum();
+                            (1.0 - away / square).max(0.0)
+                        }
                     } * scale;
                     Some(v.map(|v| R::from_f64(c.lattice_velocity(Velocity::new(v * shape)))))
                 });
@@ -336,7 +355,8 @@ impl Case {
         o: &Options,
         observer: &mut dyn Observer,
     ) -> Result<Report, CaseError> {
-        let s = self.setup(o.blocks)?;
+        let s = self.setup_on(o.blocks, o.processes.clone())?;
+        let (all, first_process) = (&*o.processes, o.processes.rank() == 0);
         let begin = Instant::now();
         let (given, begun) = match &o.start {
             Some(flow) => {
@@ -383,7 +403,10 @@ impl Case {
             };
             body.as_ref().map(of)
         };
-        let mut series = self.series(&s, o)?;
+        let mut series = match first_process {
+            true => self.series(&s, o)?,
+            false => None,
+        };
         let mut history = Vec::new();
         let steps = self.steps(&s.converter);
         let interval = s
@@ -403,13 +426,16 @@ impl Case {
         };
         let (mut residual, mut converged) = (f64::INFINITY, false);
         // the temperature at the end of the last complete interval, if that is known
+        let measure_heat = |t: &Thermal<R, D::Heat>| t.view().map(|t| lattice_temperature(&s, &t));
         let mut warmth = heat
             .as_ref()
             .filter(|_| first.is_multiple_of(interval))
-            .map(|t| lattice_temperature(&s, t));
+            .and_then(measure_heat);
         let mut stopped = false;
         while lattice.steps() < steps && !converged {
-            if observer.stop() {
+            // several processes ask once per interval, because the answer takes a message
+            let ask = all.size() == 1 || lattice.steps().is_multiple_of(interval);
+            if ask && all.agree(observer.stop().into()) != 0.0 {
                 stopped = true;
                 break;
             }
@@ -448,13 +474,13 @@ impl Case {
                 context.interval_energy = t.average_energy;
                 if let Some(t) = &heat {
                     // in a fluid at rest, or one that settles early, only this shows the heat
-                    let now = lattice_temperature(&s, t);
-                    let change = warmth.as_ref().map_or(f64::INFINITY, |old| {
-                        let sum: f64 = old.iter().zip(&now).map(|(a, b)| (a - b).powi(2)).sum();
+                    let now = measure_heat(t);
+                    let change = warmth.as_ref().zip(now.as_ref()).map(|(old, now)| {
+                        let sum: f64 = old.iter().zip(now).map(|(a, b)| (a - b).powi(2)).sum();
                         (sum / now.len() as f64).sqrt()
                     });
-                    residual = residual.max(change);
-                    warmth = Some(now);
+                    residual = residual.max(all.agree(change.unwrap_or(f64::INFINITY)));
+                    warmth = now;
                 } else if t.average_energy == 0.0 {
                     // nothing has moved yet
                     residual = f64::INFINITY;
@@ -462,8 +488,11 @@ impl Case {
                 let steady = lattice.steps() > last_change;
                 converged = steady && self.run.residual.is_some_and(|e| residual < e);
             }
-            if let Some(series) = &mut series {
-                self.write_entry(&s, &lattice, heat.as_ref(), series)?;
+            if self.run.series && o.output.is_some() {
+                let warmth = heat.as_ref().and_then(Thermal::view);
+                if let (Some(series), Some(flow)) = (&mut series, lattice.view()) {
+                    self.write_entry(&s, &flow, warmth.as_ref(), series)?;
+                }
             }
             observer.progress(&Progress {
                 step: lattice.steps(),
@@ -473,40 +502,51 @@ impl Case {
                 residual,
                 force: measure(&lattice),
             });
-            if observer.wants_frame() {
-                observer.frame(self.frame(&s, &lattice, observer.frame_cells()));
+            if all.agree(observer.wants_frame().into()) != 0.0
+                && let Some(flow) = lattice.view()
+            {
+                observer.frame(self.frame(&s, &flow, observer.frame_cells()));
             }
         }
-        if observer.frame_cells() > 0 {
-            observer.frame(self.frame(&s, &lattice, observer.frame_cells()));
-        }
         let elapsed = start.elapsed();
+        let (flow, warmth) = (lattice.view(), heat.as_ref().and_then(Thermal::view));
+        let (flow, warmth) = (flow.as_ref(), warmth.as_ref());
+        if let Some(flow) = flow
+            && observer.frame_cells() > 0
+        {
+            observer.frame(self.frame(&s, flow, observer.frame_cells()));
+        }
         let updates = lattice.statistics().cells as f64 * (lattice.steps() - first + trial) as f64;
         let mut files = Vec::new();
         if let Some(dir) = &o.output {
-            std::fs::create_dir_all(dir)?;
             let vti = dir.join(format!("{}.vti", self.name));
-            self.write_image(&s, &lattice, heat.as_ref(), &vti)?;
             let checkpoint = dir.join(format!("{}.ckpt", self.name));
-            let mut file = BufWriter::new(File::create(&checkpoint)?);
+            let mut file: Box<dyn Write> = Box::new(std::io::sink());
+            if let Some(flow) = flow {
+                std::fs::create_dir_all(dir)?;
+                self.write_image(&s, flow, warmth, &vti)?;
+                file = Box::new(BufWriter::new(File::create(&checkpoint)?));
+            }
             olb_io::save(&lattice, &context, &mut file)?;
             if let Some(t) = &heat {
                 olb_io::save(&t.lattice, &context, &mut file)?;
             }
-            files.extend([vti, checkpoint]);
-            files.extend(series.map(|s| s.dir));
+            if first_process {
+                files.extend([vti, checkpoint]);
+                files.extend(series.map(|s| s.dir));
+            }
         }
         Ok(Report {
             steps: lattice.steps(),
             converged,
             stopped,
             residual,
-            viscosity_at_bound: self.viscosity_at_bound(&s, &lattice),
+            viscosity_at_bound: flow.and_then(|f| self.viscosity_at_bound(&s, f)),
             start: begun,
-            error: self.error(&s, &lattice, heat.as_ref()),
+            error: flow.and_then(|f| self.error(&s, f, warmth)),
             force: measure(&lattice)
                 .map(|now| self.force(&s.converter, now, &history, first.max(last_change))),
-            reattachment: self.reattachment(&s, &lattice),
+            reattachment: flow.and_then(|f| self.reattachment(&s, f)),
             elapsed,
             mlups: updates / elapsed.as_secs_f64().max(1e-9) / 1e6,
             files,
@@ -714,11 +754,7 @@ impl Case {
     }
 
     /// Where the velocity next to the floor behind the step changes its sign for good.
-    fn reattachment<R: Float, D: Scheme<R>>(
-        &self,
-        s: &Setup,
-        lattice: &SuperLattice<R, D>,
-    ) -> Option<f64> {
+    fn reattachment<R: Float, D: Scheme<R>>(&self, s: &Setup, lattice: &View<R, D>) -> Option<f64> {
         let Obstacle::Cuboid { origin, size } = self.obstacle[self.reattachment.as_ref()?.obstacle]
         else {
             return None;
@@ -739,7 +775,7 @@ impl Case {
     fn frame<R: Float, D: Scheme<R>>(
         &self,
         s: &Setup,
-        lattice: &SuperLattice<R, D>,
+        lattice: &View<R, D>,
         cells: usize,
     ) -> Frame {
         let (g, c) = (s.geometry.grid(), &s.converter);
@@ -817,8 +853,8 @@ impl Case {
     fn write_entry<R: Float, D: Scheme<R>>(
         &self,
         s: &Setup,
-        lattice: &SuperLattice<R, D>,
-        heat: Option<&Thermal<R, D::Heat>>,
+        lattice: &View<R, D>,
+        heat: Option<&Warmth<R, D::Heat>>,
         series: &mut Series,
     ) -> Result<(), CaseError> {
         let c = &s.converter;
@@ -840,8 +876,8 @@ impl Case {
     fn write_image<R: Float, D: Scheme<R>>(
         &self,
         s: &Setup,
-        lattice: &SuperLattice<R, D>,
-        heat: Option<&Thermal<R, D::Heat>>,
+        lattice: &View<R, D>,
+        heat: Option<&Warmth<R, D::Heat>>,
         path: &std::path::Path,
     ) -> Result<(), CaseError> {
         let (g, c) = (s.geometry.grid(), &s.converter);
@@ -883,8 +919,8 @@ impl Case {
     fn error<R: Float, D: Scheme<R>>(
         &self,
         s: &Setup,
-        lattice: &SuperLattice<R, D>,
-        heat: Option<&Thermal<R, D::Heat>>,
+        lattice: &View<R, D>,
+        heat: Option<&Warmth<R, D::Heat>>,
     ) -> Option<ErrorNorms> {
         let (g, c) = (&s.geometry, &s.converter);
         let velocity = |r| lattice.rho_u(r).1.map(|u| c.phys_velocity(u.to_f64()).si());

@@ -147,6 +147,18 @@ const PROGRAMS: &[Program] = &[
         defines: &[],
     },
     Program {
+        name: "refined",
+        source: "refined.cpp",
+        opt: &["-O1"],
+        defines: &[],
+    },
+    Program {
+        name: "surface",
+        source: "surface.cpp",
+        opt: &["-O1"],
+        defines: &[],
+    },
+    Program {
         name: "porous",
         source: "porous.cpp",
         opt: &["-O1"],

@@ -1,0 +1,42 @@
+# The nozzle of the FDA's benchmark for blood-carrying devices, sudden expansion, at a
+# Reynolds number of 500 in the throat. No upstream example has this geometry. Dimensions and
+# flow rate as given by N. Fehn, W. A. Wall, M. Kronbichler, arXiv:1811.06752, section 3.
+name = "nozzle3d"
+description = "FDA benchmark nozzle, sudden expansion, throat Re = 500"
+lattice = "D3Q19"
+
+[physics]
+length = 0.004           # throat diameter, m
+velocity = 0.8292        # twice the mean velocity in the throat, m/s
+viscosity = 3.3144e-6    # 3.5 mPa s at 1056 kg/m³
+density = 1056.0
+
+[numerics]
+resolution = 12          # cells across the throat
+lattice_velocity = 0.12
+collision = "rlb"          # bgk and trt become unstable on a grid as coarse as this
+
+[domain]
+size = [0.092685, 0.0126, 0.0126]
+
+[vessel]
+shape = "revolution"
+from = [0.01, 0.0063, 0.0063]
+# 10 mm of inlet, the cone, 40 mm of throat, 20 mm behind the expansion
+profile = [[-0.01, 0.006], [0.0, 0.006], [0.022685, 0.002], [0.062685, 0.002], [0.062685, 0.006], [0.082685, 0.006]]
+curved = true
+
+[[opening]]
+face = "x-"
+velocity = [0.092133, 0.0, 0.0]   # 5.21e-6 m³/s, developed
+profile = "round"
+
+[[opening]]
+face = "x+"
+pressure = 0.0
+
+[run]
+max_time = 0.5
+interval = 0.02
+start_up = 0.05
+residual = 1e-4

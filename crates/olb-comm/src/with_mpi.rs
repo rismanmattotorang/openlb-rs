@@ -12,9 +12,18 @@ use mpi::topology::{Communicator as _, SimpleCommunicator};
 /// between two processes keep their order.
 const PIECE: usize = 1 << 30;
 
-/// Keeps MPI alive. It ends when this value is dropped.
+/// Keeps MPI alive. It ends when this value is dropped; after a panic all processes end, as
+/// with [`Mpi::abort`].
 pub struct World {
     _universe: Universe,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            SimpleCommunicator::world().abort(1)
+        }
+    }
 }
 
 /// The communicator of all processes, `MPI_COMM_WORLD`.
@@ -52,6 +61,14 @@ impl World {
             _universe: universe,
         };
         Some((world, mpi))
+    }
+}
+
+impl Mpi {
+    /// End all processes. One that stops alone would leave the others waiting for its
+    /// messages.
+    pub fn abort(&self, code: i32) -> ! {
+        SimpleCommunicator::world().abort(code)
     }
 }
 

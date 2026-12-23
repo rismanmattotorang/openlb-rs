@@ -33,9 +33,6 @@ pub enum CheckpointError {
     /// The file was written by a run with another set-up.
     #[error("the checkpoint belongs to a run with other physics, numerics, geometry or interval")]
     Setup,
-    /// One process cannot write the cells of the others.
-    #[error("a lattice that is spread over processes cannot be saved yet")]
-    Distributed,
     /// The content was damaged.
     #[error("checksum mismatch: the checkpoint is damaged")]
     Checksum,
@@ -103,15 +100,20 @@ fn describe(h: &[u64]) -> String {
     )
 }
 
-/// Write the state of a lattice.
+/// Write the state of a lattice. If several processes share it, all of them must call this;
+/// process 0 writes the same file that a single process would, the others leave `w` alone.
 pub fn save<R: Float, D: Descriptor>(
     lattice: &SuperLattice<R, D>,
     context: &Context,
     mut w: impl Write,
 ) -> Result<(), CheckpointError> {
-    if lattice.communicator().size() > 1 {
-        return Err(CheckpointError::Distributed);
-    }
+    // every cell of the grid has a place in the file, whatever the blocks are. Cells in no
+    // block count as empty; no fluid cell reads them
+    let omega = (lattice.has_local_omega()).then(|| lattice.gather_omega());
+    let Some(pops) = lattice.gather_populations() else {
+        return Ok(());
+    };
+    let omega = omega.flatten();
     let mut sum = Fnv(SEED);
     let mut put = |bytes: &[u8]| {
         sum.add(bytes);
@@ -134,18 +136,11 @@ pub fn save<R: Float, D: Descriptor>(
         put(&v.to_le_bytes())?;
     }
     let mut row = Vec::with_capacity(width(lattice) * R::BYTES);
-    for r in lattice.spec().iter() {
+    for (cell, pops) in pops.chunks_exact(D::Q).enumerate() {
         row.clear();
-        // Every cell of the grid has a place in the file, whatever the blocks are. Cells in
-        // no block count as empty; no fluid cell reads them
-        let pops = lattice.populations(r);
-        let pops = pops.unwrap_or_else(|| D::pops(|_| R::zero()));
-        for v in pops.as_ref() {
-            v.write_le(&mut row);
-        }
-        if lattice.has_local_omega() {
-            let omega = lattice.omega(r).unwrap_or(R::zero());
-            omega.write_le(&mut row);
+        pops.iter().for_each(|v| v.write_le(&mut row));
+        if let Some(omega) = &omega {
+            omega[cell].write_le(&mut row);
         }
         put(&row)?;
     }
@@ -156,7 +151,8 @@ pub fn save<R: Float, D: Descriptor>(
 }
 
 /// Restore the state of a lattice that was set up in the same way. The lattice changes only
-/// if its whole state is valid. Several lattices may follow each other in one stream.
+/// if its whole state is valid. Several lattices may follow each other in one stream. Every
+/// process reads the whole file and takes its cells.
 pub fn load<R: Float, D: Descriptor>(
     lattice: &mut SuperLattice<R, D>,
     fingerprint: u64,

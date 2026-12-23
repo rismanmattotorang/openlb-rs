@@ -43,6 +43,9 @@ pub enum CaseError {
     /// A boundary condition cannot be placed.
     #[error(transparent)]
     Boundary(#[from] olb_boundary::BoundaryError),
+    /// The processes of a run do not have the same case.
+    #[error("process {0} has another case than process 0: all need the same files and options")]
+    Processes(usize),
     /// A file that the case names cannot be read.
     #[error("{0}: {1}")]
     File(String, std::io::Error),

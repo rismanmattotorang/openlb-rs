@@ -43,6 +43,13 @@ The same half an hour later:
 | 64 | f64 | 17.5 | 31.0 | 31.5 | 35.3 | 1.14 | 19.63 31.03 39.53 |
 | 64 | f32 | 18.3 | 51.5 | 51.3 | 54.6 | 1.06 | 19.63 31.03 39.53 |
 
+2026-12-23, `cargo xtask bench P1 64`, after the exchange between blocks was rewritten for Phase 7:
+
+| Edge | Scalar | openlb-sisd | openlb-simd | openlb-rs-exact | openlb-rs-fast | fast / SIMD | Load |
+|---|---|---:|---:|---:|---:|---:|---|
+| 64 | f64 | 17.7 | 32.4 | 33.3 | 36.9 | 1.14 | 15.54 18.55 21.49 |
+| 64 | f32 | 18.7 | 53.5 | 54.3 | 57.9 | 1.08 | 15.54 18.55 21.49 |
+
 Gate G2 asks for 0.95 or more in the ratio column. The exact kernels reach 0.98 to 1.17 of OpenLB SIMD.
 
 An earlier version of the same day read the end of each row first. It reached a ratio of 1.04 to 1.25 in some runs and only 0.85 to 1.05 in others, when other programs used the memory (finding F25). The tables show the corrected version. A run at 256³ was stopped, because the machine was short of memory and had begun to swap.
@@ -60,7 +67,7 @@ An earlier version of the same day read the end of each row first. It reached a 
 | 64 | f32 | 2 | 159.0 | 172.3 | 1.08 |
 | 64 | f32 | 4 | 194.1 | 151.7 | 0.78 |
 
-All process counts gave the same bits. Four processes share two cores here, so the last rows say nothing about scaling on real cores. They do show that openlb-rs loses more than OpenLB when it exchanges halos: the ratio falls from one process to two as well. The exchange copies single numbers and allocates its messages anew in every step. A measurement on a machine with many cores belongs to Phase 7.
+All process counts gave the same bits. Four processes share two cores here, so the last rows say nothing about scaling on real cores. They do show that openlb-rs loses more than OpenLB when it exchanges halos: the ratio falls from one process to two as well. At that commit the exchange copied single numbers. It now moves rows of them; the job `mpi` of the next CI run measures it. A measurement on a machine with many cores is still missing.
 
 ## V1: planes of a large flow
 

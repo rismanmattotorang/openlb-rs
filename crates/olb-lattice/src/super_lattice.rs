@@ -48,6 +48,9 @@ pub enum LatticeError {
     /// Every block needs a process that exists.
     #[error("the blocks are not distributed over the processes")]
     Distribution,
+    /// A model that sees the whole grid at once.
+    #[error("this model works in one process only")]
+    Processes,
     /// Too many distinct boundary dynamics.
     #[error("more than {} registered dynamics", u16::MAX - CUSTOM)]
     TooManyDynamics,
@@ -56,17 +59,58 @@ pub enum LatticeError {
     Unsupported(&'static str, &'static str),
 }
 
-/// One value to copy into a halo before streaming: population, target and source. The source
-/// is a cell of a local block, or a place in the message of the process that holds the block.
-#[derive(Clone, Copy)]
-struct Pull {
+/// Values of one population with equal distances from each other: a row of a face, for
+/// example. In a halo, `target` counts its cells, and `source` those of a local block or the
+/// places in the message of the process that holds the block. In a message, `source` alone
+/// counts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Run {
     pop: u8,
-    target: u32,
     block: u32,
+    len: u32,
+    target: u32,
     source: u32,
+    /// Distances between two targets and between two sources, which wrap around.
+    step: [u32; 2],
 }
 
-/// One whole cell to copy into a halo. The source is as in [`Pull`].
+impl Run {
+    /// Append one value to a list of runs, to the last one if it fits.
+    fn push(list: &mut Vec<Self>, pop: u8, block: u32, [target, source]: [u32; 2]) {
+        if let Some(r) = list.last_mut()
+            && (r.pop, r.block) == (pop, block)
+        {
+            let step = [target.wrapping_sub(r.target), source.wrapping_sub(r.source)];
+            if r.len == 1 {
+                (r.step, r.len) = (step, 2);
+                return;
+            }
+            if step == r.step.map(|s| s.wrapping_mul(r.len)) {
+                r.len += 1;
+                return;
+            }
+        }
+        list.push(Self {
+            pop,
+            block,
+            len: 1,
+            target,
+            source,
+            step: [0; 2],
+        });
+    }
+    fn places(&self, first: u32, step: u32) -> impl Iterator<Item = usize> + use<> {
+        (0..self.len).map(move |k| first.wrapping_add(step.wrapping_mul(k)) as usize)
+    }
+    fn targets(&self) -> impl Iterator<Item = usize> + use<> {
+        self.places(self.target, self.step[0])
+    }
+    fn sources(&self) -> impl Iterator<Item = usize> + use<> {
+        self.places(self.source, self.step[1])
+    }
+}
+
+/// One whole cell to copy into a halo. The source is as in [`Run`].
 #[derive(Clone, Copy)]
 struct PullCell {
     target: usize,
@@ -103,11 +147,13 @@ struct CellPlan {
     traffic: Traffic<(usize, usize)>,
 }
 
-struct Plan {
+struct Plan<R> {
     /// Per block: values needed for streaming.
-    stream: Vec<Vec<Pull>>,
-    /// Values for other processes: population, block, cell.
-    traffic: Traffic<(u8, u32, u32)>,
+    stream: Vec<Vec<Run>>,
+    /// Per block: these values on their way. Kept, so that they are allocated once.
+    halos: Vec<Vec<R>>,
+    /// Values for other processes. Here `receive` counts values, not runs.
+    traffic: Traffic<Run>,
     /// Per block: halo values that stream into the core from outside the domain.
     vacuum: Vec<Vec<(u8, u32)>>,
     /// Per operator level: cells read by the operators.
@@ -127,7 +173,7 @@ pub struct SuperLattice<R: Float, D: Descriptor> {
     comm: Arc<dyn Communicator>,
     /// Process that holds a block.
     rank_of: Vec<usize>,
-    plan: Option<Plan>,
+    plan: Option<Plan<R>>,
     /// Collision parameters.
     pub params: Params<R>,
     /// Evaluation order of order-dependent operations.
@@ -318,6 +364,15 @@ impl<R: Float, D: Descriptor> SuperLattice<R, D> {
         });
     }
 
+    /// Body force per unit mass on a cell; zero where none is defined.
+    pub fn force_at(&self, r: [i32; 3]) -> [R; 3] {
+        let zero = [R::zero(); 3];
+        self.locate(r).map_or(zero, |(b, c)| {
+            let force = &self.blocks[b].force;
+            std::array::from_fn(|d| force[d].get(c).copied().unwrap_or(R::zero()))
+        })
+    }
+
     /// Set the body force per unit mass in lattice units.
     pub fn define_force(&mut self, f: impl Fn([i32; 3]) -> [R; 3]) {
         self.for_all(|b, cell, r| {
@@ -453,9 +508,10 @@ impl<R: Float, D: Descriptor> SuperLattice<R, D> {
         self.statistics = statistics;
     }
 
-    fn build_plan(&mut self) -> Plan {
+    fn build_plan(&mut self) -> Plan<R> {
         let (me, size) = (self.comm.rank(), self.comm.size());
         let mut plan = Plan {
+            halos: vec![Vec::new(); self.blocks.len()],
             stream: Vec::new(),
             traffic: Traffic::new(size),
             vacuum: Vec::new(),
@@ -466,12 +522,13 @@ impl<R: Float, D: Descriptor> SuperLattice<R, D> {
         }
         for (k, b) in self.blocks.iter().enumerate() {
             let (mut pulls, mut vacuum) = (Vec::new(), Vec::new());
-            for r in b.layout.positions(true).filter(|&r| !b.layout.is_core(r)) {
-                let Some(target) = b.layout.index(r) else {
-                    continue;
-                };
-                let source = self.place(r);
-                for (i, c) in D::C.iter().enumerate() {
+            let halo = b.layout.positions(true).filter(|&r| !b.layout.is_core(r));
+            let halo: Vec<_> = halo
+                .filter_map(|r| Some((r, b.layout.index(r)?, self.place(r))))
+                .collect();
+            // one population after the other, so that rows of cells become runs
+            for (i, c) in D::C.iter().enumerate() {
+                for &(r, target, source) in &halo {
                     let to = std::array::from_fn(|d| r[d] + i32::from(c[d]));
                     if !b.layout.is_core(to) {
                         continue;
@@ -488,14 +545,11 @@ impl<R: Float, D: Descriptor> SuperLattice<R, D> {
                         } else {
                             plan.traffic.arrive(from)
                         };
-                        pulls.push(Pull {
-                            pop,
-                            target,
-                            block: block as u32,
-                            source: source as u32,
-                        });
+                        let places = [target, source as u32];
+                        Run::push(&mut pulls, pop, block as u32, places);
                     } else if from == me {
-                        plan.traffic.send[to].push((pop, block as u32, cell as u32));
+                        let places = [0, cell as u32];
+                        Run::push(&mut plan.traffic.send[to], pop, block as u32, places);
                     }
                 }
             }
@@ -580,7 +634,9 @@ impl<R: Float, D: Descriptor> SuperLattice<R, D> {
         let filled = traffic.send.iter().enumerate();
         let send = filled.filter(|(_, items)| !items.is_empty());
         let send = send.map(|(peer, items)| {
-            let mut bytes = Vec::with_capacity(items.len() * width * R::BYTES);
+            // about as much goes to a neighbour as comes from there
+            let expected = traffic.receive[peer].max(items.len());
+            let mut bytes = Vec::with_capacity(expected * width * R::BYTES);
             items.iter().for_each(|i| read(i, &mut bytes));
             (peer, bytes)
         });
@@ -601,16 +657,34 @@ impl<R: Float, D: Descriptor> SuperLattice<R, D> {
         self.advance(self.bulk.needs_average_rho());
     }
 
+    /// Does the next step need the average density of this one?
+    pub(crate) fn needs_statistics(&self) -> bool {
+        self.bulk.needs_average_rho()
+    }
+
+    /// Dynamics of a cell; `None` where there are none, outside the domain, and for cells of
+    /// other processes.
+    pub fn dynamics_at(&self, r: [i32; 3]) -> Option<DynamicsId> {
+        let (b, c) = self.locate(r)?;
+        let kind = self.blocks[b].kind[c];
+        (kind != NONE).then_some(DynamicsId(kind))
+    }
+
     /// Advance one step and collect statistics.
     pub fn step_with_statistics(&mut self) {
         self.advance(true);
     }
 
     fn advance(&mut self, statistics: bool) {
-        let plan = match self.plan.take() {
-            Some(p) => p,
-            None => self.build_plan(),
-        };
+        self.collide(statistics);
+        self.stream(statistics);
+    }
+
+    /// First half of a step.
+    pub(crate) fn collide(&mut self, statistics: bool) {
+        if self.plan.is_none() {
+            self.plan = Some(self.build_plan());
+        }
         if self.bulk.needs_average_rho() {
             self.params.average_rho = R::from_f64(self.statistics.average_rho);
         }
@@ -621,31 +695,48 @@ impl<R: Float, D: Descriptor> SuperLattice<R, D> {
             .par_iter_mut()
             .filter(|b| b.is_local())
             .for_each(|b| b.collide(backend, &params, bulk, table, statistics));
+    }
 
-        let incoming = self.swap(&plan.traffic, 1, |&(pop, block, cell), out| {
-            let column = &self.blocks[block as usize].columns[usize::from(pop)];
-            column.get(cell as usize).write_le(out);
+    /// Second half of a step: exchange, streaming and the operators after it.
+    pub(crate) fn stream(&mut self, statistics: bool) {
+        let mut plan = match self.plan.take() {
+            Some(p) => p,
+            None => self.build_plan(),
+        };
+        let incoming = self.swap(&plan.traffic, 1, |run, out| {
+            let column = &self.blocks[run.block as usize].columns[usize::from(run.pop)];
+            // a slice of known length: pushing number by number would check it every time
+            let start = out.len();
+            out.resize(start + run.len as usize * R::BYTES, 0);
+            let places = out[start..].chunks_exact_mut(R::BYTES);
+            for (place, cell) in places.zip(run.sources()) {
+                column.get(cell).put_le(place);
+            }
         });
         let (blocks, rank_of) = (&self.blocks, &self.rank_of);
-        let halos: Vec<Vec<R>> = plan
-            .stream
-            .par_iter()
-            .map(|pulls| {
-                let read = |p: &Pull| {
-                    let (block, source) = (p.block as usize, p.source as usize);
-                    if blocks[block].is_local() {
-                        blocks[block].columns[usize::from(p.pop)].get(source)
-                    } else {
-                        incoming[rank_of[block]][source]
-                    }
-                };
-                pulls.iter().map(read).collect()
-            })
-            .collect();
+        let filled = plan.stream.par_iter().zip(&mut plan.halos);
+        filled.for_each(|(runs, halo)| {
+            halo.clear();
+            for run in runs {
+                let block = run.block as usize;
+                if blocks[block].is_local() {
+                    let column = &blocks[block].columns[usize::from(run.pop)];
+                    halo.extend(run.sources().map(|k| column.get(k)));
+                } else {
+                    let message = &incoming[rank_of[block]];
+                    halo.extend(run.sources().map(|k| message[k]));
+                }
+            }
+        });
+        let halos = &plan.halos;
         let blocks = self.blocks.par_iter_mut().enumerate();
         blocks.filter(|(_, b)| b.is_local()).for_each(|(k, b)| {
-            for (p, &v) in plan.stream[k].iter().zip(&halos[k]) {
-                b.columns[usize::from(p.pop)].set(p.target as usize, v);
+            let mut values = halos[k].iter();
+            for run in &plan.stream[k] {
+                let column = &mut b.columns[usize::from(run.pop)];
+                for (cell, &v) in run.targets().zip(&mut values) {
+                    column.set(cell, v);
+                }
             }
             for &(pop, cell) in &plan.vacuum[k] {
                 b.columns[usize::from(pop)].set(cell as usize, R::zero());
@@ -662,7 +753,7 @@ impl<R: Float, D: Descriptor> SuperLattice<R, D> {
     }
 
     /// Run the operators level by level, with an exchange of whole cells before each level.
-    fn post_stream(&mut self, plan: &Plan) {
+    fn post_stream(&mut self, plan: &Plan<R>) {
         for (&level, cells) in &plan.levels {
             let incoming = self.swap(&cells.traffic, D::Q, |&(block, cell), out| {
                 let pops = self.blocks[block].pops(cell);
@@ -783,6 +874,62 @@ impl<R: Float, D: Descriptor> SuperLattice<R, D> {
         })
     }
 
+    /// The relaxation frequency of all cells on process 0, like
+    /// [`gather_populations`](Self::gather_populations); zero where no cell is stored.
+    pub fn gather_omega(&self) -> Option<Vec<R>> {
+        self.gather(&[R::zero()], |b, cell, out| {
+            b.omega
+                .get(cell)
+                .copied()
+                .unwrap_or(R::zero())
+                .write_le(out);
+        })
+    }
+
+    /// Numbers that belong to cells anywhere in the grid, on every process: `width` for each
+    /// position in the list. The process that holds a cell appends them; they are zero where
+    /// no cell is stored. All processes must call this with the same list.
+    pub fn share(
+        &self,
+        cells: &[[i32; 3]],
+        width: usize,
+        mut values: impl FnMut(usize, &mut Vec<R>),
+    ) -> Vec<R> {
+        let (me, size) = (self.comm.rank(), self.comm.size());
+        // everybody knows who holds what; a cell that is not stored belongs to all
+        let holder = |&r: &[i32; 3]| self.place(r).map(|(b, _)| self.rank_of[b]);
+        let holders: Vec<Option<usize>> = cells.iter().map(holder).collect();
+        let mut count = vec![0; size];
+        (holders.iter().flatten()).for_each(|&p| count[p] += width);
+        let mut own = Vec::with_capacity(count[me]);
+        for (k, _) in holders.iter().enumerate().filter(|(_, p)| **p == Some(me)) {
+            values(k, &mut own);
+        }
+        let others = || (0..size).filter(|&p| p != me && count[p] > 0);
+        let mut bytes = Vec::new();
+        let to = (0..size).filter(|&p| p != me && count[me] > 0);
+        if size > 1 {
+            own.iter().for_each(|v| v.write_le(&mut bytes));
+        }
+        let send = to.map(|p| (p, bytes.clone())).collect();
+        let from: Vec<_> = others().map(|p| (p, count[p] * R::BYTES)).collect();
+        let got = self.comm.exchange(send, &from);
+        let mut parts: Vec<_> = (0..size).map(|_| Vec::new().into_iter()).collect();
+        parts[me] = own.into_iter();
+        for (p, bytes) in others().zip(got) {
+            parts[p] = numbers::<R>(&bytes).into_iter();
+        }
+        let mut all = Vec::with_capacity(cells.len() * width);
+        for p in holders {
+            let end = all.len() + width;
+            if let Some(p) = p {
+                all.extend(parts[p].by_ref().take(width));
+            }
+            all.resize(end, R::zero());
+        }
+        all
+    }
+
     /// Density and velocity of all cells on process 0, like
     /// [`gather_populations`](Self::gather_populations).
     pub fn gather_rho_u(&self) -> Option<Vec<(R, [R; 3])>> {
@@ -798,6 +945,23 @@ impl<R: Float, D: Descriptor> SuperLattice<R, D> {
                 .map(|&[rho, x, y, z]| (rho, [x, y, z]))
                 .collect(),
         )
+    }
+
+    /// The whole lattice, for measurements. All processes must call it; process 0 gets the
+    /// view, the others `None`.
+    pub fn view(&self) -> Option<View<'_, R, D>> {
+        if self.comm.size() == 1 {
+            return Some(View {
+                lattice: self,
+                gathered: None,
+            });
+        }
+        let omega = self.has_local_omega().then(|| self.gather_omega());
+        let moments = self.gather_rho_u()?;
+        Some(View {
+            lattice: self,
+            gathered: Some((moments, omega.flatten().unwrap_or_default())),
+        })
     }
 
     /// Statistics of all blocks. Process 0 sees every cell, so the result does not depend on
@@ -881,10 +1045,42 @@ impl<R: Float, D: Descriptor> SuperLattice<R, D> {
 /// The numbers in a message.
 fn numbers<R: Float>(bytes: &[u8]) -> Vec<R> {
     // the pieces have the right length, so every one is a number
-    bytes
-        .chunks_exact(R::BYTES)
-        .filter_map(R::read_le)
-        .collect()
+    let number = |b| R::read_le(b).unwrap_or(R::zero());
+    bytes.chunks_exact(R::BYTES).map(number).collect()
+}
+
+/// Density and velocity of a whole lattice, wherever its blocks are.
+pub struct View<'a, R: Float, D: Descriptor> {
+    lattice: &'a SuperLattice<R, D>,
+    /// Copies of the moments and of the relaxation frequencies, if there are other processes.
+    #[expect(clippy::type_complexity)]
+    gathered: Option<(Vec<(R, [R; 3])>, Vec<R>)>,
+}
+
+impl<R: Float, D: Descriptor> View<'_, R, D> {
+    fn index(&self, r: [i32; 3]) -> Option<usize> {
+        let spec = self.lattice.spec();
+        spec.wrap(r).map(|r| spec.index(r))
+    }
+    /// Density and velocity like [`SuperLattice::rho_u`].
+    pub fn rho_u(&self, r: [i32; 3]) -> (R, [R; 3]) {
+        let Some((moments, _)) = &self.gathered else {
+            return self.lattice.rho_u(r);
+        };
+        let rest = (R::one(), [R::zero(); 3]);
+        self.index(r).map_or(rest, |k| moments[k])
+    }
+    /// Relaxation frequency like [`SuperLattice::omega`].
+    pub fn omega(&self, r: [i32; 3]) -> Option<R> {
+        let Some((_, omega)) = &self.gathered else {
+            return self.lattice.omega(r);
+        };
+        self.index(r).and_then(|k| omega.get(k).copied())
+    }
+    /// Number of completed steps.
+    pub fn steps(&self) -> u64 {
+        self.lattice.steps()
+    }
 }
 
 /// A cell of one of two coupled lattices.
@@ -1194,4 +1390,33 @@ pub fn couple<R: Float, A: Descriptor, B: Descriptor>(
         b.exchange_fields();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs hold every value once and in order, whatever the distances are.
+    #[test]
+    fn runs_keep_every_value() {
+        let mut values = Vec::new();
+        for (pop, block) in [(1, 0), (1, 2), (3, 2)] {
+            values.extend((0..5).map(|k| (pop, block, [10 + 7 * k, 40 + k])));
+            // backwards, and then without order
+            values.extend((0..4).map(|k| (pop, block, [90 - k, 20 + 3 * k])));
+            values.extend([[3, 9], [4, 1], [60, 2], [5, 5]].map(|p| (pop, block, p)));
+        }
+        let mut runs = Vec::new();
+        for &(pop, block, places) in &values {
+            Run::push(&mut runs, pop, block, places);
+        }
+        let back: Vec<_> = (runs.iter())
+            .flat_map(|r| {
+                let places = r.targets().zip(r.sources());
+                places.map(|(t, s)| (r.pop, r.block, [t as u32, s as u32]))
+            })
+            .collect();
+        assert_eq!(back, values);
+        assert!(runs.len() < values.len() / 2);
+    }
 }

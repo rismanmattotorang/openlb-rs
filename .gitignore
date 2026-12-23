@@ -9,3 +9,6 @@
 
 /apps/studio/node_modules/
 /apps/studio/dist/
+
+# surfaces that belong to OpenLB
+/cases/**/*.stl

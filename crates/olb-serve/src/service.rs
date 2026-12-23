@@ -642,7 +642,7 @@ fn compute(
         blocks: threads,
         output: Some(run.dir.clone()),
         resume: start.exists().then_some(start),
-        start: None,
+        ..Options::default()
     };
     let mut watcher = Watcher {
         run,

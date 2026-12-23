@@ -130,7 +130,7 @@ impl<R: Float> ShanChen<R> {
     }
 }
 
-fn density<R: Float>(pops: &impl AsRef<[R]>) -> R {
+pub(crate) fn density<R: Float>(pops: &impl AsRef<[R]>) -> R {
     pops.as_ref().iter().fold(R::zero(), |s, &f| s + f) + R::one()
 }
 
@@ -146,7 +146,7 @@ pub struct FreeEnergySettings {
     pub kappa1: f64,
     /// Energy of the second fluid.
     pub kappa2: f64,
-    /// Contact angle on solid cells, measured in the first fluid, in radians.
+    /// Contact angle on solid cells (those with bounce-back), measured in the first fluid, in radians.
     pub angle: f64,
     /// Further acceleration of the first and of the second fluid, for example gravity.
     pub external: [[f64; 3]; 2],
@@ -333,7 +333,10 @@ impl<R: Float> FreeEnergy<R> {
         })?;
         order.measure(&mut self.raw, [], read)?;
         let slope = R::from_f64(s.angle.cos() / (2.0 * s.alpha));
-        order.measure(&mut self.phi, [&self.raw, fluid], |_, [v, f]| {
+        order.measure(&mut self.phi, [&self.raw, fluid], |cell, [v, f]| {
+            // only a wall is wetted; cells without dynamics continue the fluid beside them
+            let wall = cell.dynamics().is_some();
+            let slope = if wall { slope } else { R::zero() };
             beside::<R, D>(v, f, |v| v + slope * (R::one() - v * v))
         })?;
 

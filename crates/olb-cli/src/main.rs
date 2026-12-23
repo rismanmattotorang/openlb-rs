@@ -5,6 +5,7 @@
 use clap::{Parser, Subcommand};
 use olb_agent::{Agent, Budget, Event, PlanError, Planner};
 use olb_case::{Case, Options, Progress, Report};
+use olb_comm::Communicator;
 use olb_data::{Manifest, Recipe, Split};
 use olb_ml::{FieldModel, Pod, Prediction, Tensors};
 use olb_serve::{Client, Limits, Service, Studio, http};
@@ -57,6 +58,11 @@ enum Command {
         /// Print the summary only
         #[arg(long, short)]
         quiet: bool,
+        /// Share the run between the processes that `mpirun` started; `--threads` then counts
+        /// for each of them
+        #[cfg(feature = "mpi")]
+        #[arg(long)]
+        mpi: bool,
     },
     /// Fit a Herschel-Bulkley fluid to a rheometer curve and print it for a case file
     Fit {
@@ -424,57 +430,86 @@ fn main_or_error() -> Result<(), Box<dyn Error>> {
             start,
             threads,
             quiet,
+            #[cfg(feature = "mpi")]
+            mpi,
         } => {
-            let guess = match &start {
-                Some(model) => {
-                    // a model knows one grid, so the resolution is part of the comparison
-                    if resolution.is_some() {
-                        return Err("--start needs the resolution of the training".into());
+            #[cfg(feature = "mpi")]
+            let world = match mpi {
+                true => Some(olb_comm::World::start().ok_or("MPI did not start")?),
+                false => None,
+            };
+            #[cfg(feature = "mpi")]
+            let processes = world.as_ref().map(|(_, comm)| *comm);
+            #[cfg(not(feature = "mpi"))]
+            let processes: Option<olb_comm::Solo> = None;
+            let (rank, share) = processes.map_or((0, 1), |c| (c.rank(), c.size()));
+            let work = || -> Result<(), Box<dyn Error>> {
+                let quiet = quiet || rank > 0;
+                let guess = match &start {
+                    Some(model) => {
+                        // a model knows one grid, so the resolution is part of the comparison
+                        if resolution.is_some() {
+                            return Err("--start needs the resolution of the training".into());
+                        }
+                        let text = std::fs::read_to_string(&case)?;
+                        let mut model = Pod::from_tensors(&Tensors::load(model)?)?;
+                        Some(model.predict_case(&text)?)
                     }
-                    let text = std::fs::read_to_string(&case)?;
-                    let mut model = Pod::from_tensors(&Tensors::load(model)?)?;
-                    Some(model.predict_case(&text)?)
-                }
-                None => None,
-            };
-            let case = read(&case, resolution)?;
-            let check = case.check()?;
-            if !quiet {
-                println!("{}: {}", case.name(), case.description());
-                println!("{check}\n");
-            }
-            let threads = threads.map_or_else(|| useful_threads(check.cells), NonZeroUsize::get);
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()?;
-            let options = Options {
-                blocks: threads,
-                output,
-                resume,
-                start: guess.as_ref().map(|g| Arc::new(g.flow.clone())),
-            };
-            let mut progress = |p: &Progress| {
-                if !quiet {
-                    println!(
-                        "step {:>8} / {}   density {:.6}   max velocity {:.5}   residual {:.3e}",
-                        p.step, p.steps, p.average_rho, p.max_u, p.residual
-                    );
-                    if let Some([drag, lift]) = p.force {
-                        println!("{:>14}drag {drag:.5}   lift {lift:.5}", "");
-                    }
-                }
-            };
-            // inside the pool, so that a single thread needs no hand-over between threads
-            let report = pool.install(|| case.run(&options, &mut progress))?;
-            summary(&report);
-            if let (Some(s), Some(g)) = (&report.start, &guess) {
-                let what = if s.admitted {
-                    "used"
-                } else {
-                    "refused by the trial, started from rest"
+                    None => None,
                 };
-                println!("prediction         {what}{}", outside(g));
+                let case = read(&case, resolution)?;
+                let check = case.check()?;
+                if !quiet {
+                    println!("{}: {}", case.name(), case.description());
+                    println!("{check}\n");
+                }
+                let threads =
+                    threads.map_or_else(|| useful_threads(check.cells / share), NonZeroUsize::get);
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()?;
+                let options = Options {
+                    blocks: threads,
+                    processes: processes.map_or(Options::default().processes, |c| Arc::new(c)),
+                    output,
+                    resume,
+                    start: guess.as_ref().map(|g| Arc::new(g.flow.clone())),
+                };
+                let mut progress = |p: &Progress| {
+                    if !quiet {
+                        println!(
+                            "step {:>8} / {}   density {:.6}   max velocity {:.5}   residual {:.3e}",
+                            p.step, p.steps, p.average_rho, p.max_u, p.residual
+                        );
+                        if let Some([drag, lift]) = p.force {
+                            println!("{:>14}drag {drag:.5}   lift {lift:.5}", "");
+                        }
+                    }
+                };
+                // inside the pool, so that a single thread needs no hand-over between threads
+                let report = pool.install(|| case.run(&options, &mut progress))?;
+                if rank > 0 {
+                    return Ok(());
+                }
+                summary(&report);
+                if let (Some(s), Some(g)) = (&report.start, &guess) {
+                    let what = if s.admitted {
+                        "used"
+                    } else {
+                        "refused by the trial, started from rest"
+                    };
+                    println!("prediction         {what}{}", outside(g));
+                }
+                Ok(())
+            };
+            let result = work();
+            // whatever stops one process has to stop those that wait for its messages
+            #[cfg(feature = "mpi")]
+            if let (Err(e), Some(comm)) = (&result, processes) {
+                eprintln!("error in process {rank}: {e}");
+                comm.abort(1);
             }
+            result?;
         }
         Command::Serve {
             port,

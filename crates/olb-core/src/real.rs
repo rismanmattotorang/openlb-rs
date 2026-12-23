@@ -78,7 +78,13 @@ pub trait Float: Sqrt + PartialOrd + Default {
     /// Lossless widening.
     fn to_f64(self) -> f64;
     /// Append the little-endian bytes.
-    fn write_le(self, out: &mut Vec<u8>);
+    fn write_le(self, out: &mut Vec<u8>) {
+        let start = out.len();
+        out.resize(start + Self::BYTES, 0);
+        self.put_le(&mut out[start..]);
+    }
+    /// Write the little-endian bytes to a slice of [`BYTES`](Self::BYTES) bytes.
+    fn put_le(self, out: &mut [u8]);
     /// Read from little-endian bytes; `None` if `b` has the wrong length.
     fn read_le(b: &[u8]) -> Option<Self>;
 }
@@ -122,9 +128,11 @@ macro_rules! float {
             fn to_f64(self) -> f64 {
                 f64::from(self)
             }
-            fn write_le(self, out: &mut Vec<u8>) {
-                out.extend_from_slice(&self.to_le_bytes());
+            #[inline(always)]
+            fn put_le(self, out: &mut [u8]) {
+                out.copy_from_slice(&self.to_le_bytes());
             }
+            #[inline(always)]
             fn read_le(b: &[u8]) -> Option<Self> {
                 b.try_into().ok().map($t::from_le_bytes)
             }

@@ -235,7 +235,7 @@ fn blocks_and_restart_do_not_change_the_result() {
             blocks,
             output: Some(dir.join(name)),
             resume,
-            start: None,
+            ..Options::default()
         };
         let case = Case::from_toml(text).unwrap().with_resolution(10);
         let report = case.run(&o, &mut |_| {}).unwrap();
@@ -304,7 +304,7 @@ fn a_resumed_run_converges_at_the_same_step() {
                 blocks: 1,
                 output,
                 resume,
-                start: None,
+                ..Options::default()
             },
             &mut |_| {},
         )
@@ -323,7 +323,7 @@ fn a_resumed_run_converges_at_the_same_step() {
         blocks: 1,
         output: None,
         resume: Some(resumed.files[1].clone()),
-        start: None,
+        ..Options::default()
     };
     let case = Case::from_toml(&other).unwrap().with_resolution(20);
     let error = case.run(&o, &mut |_| {}).unwrap_err();

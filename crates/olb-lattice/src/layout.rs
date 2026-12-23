@@ -41,6 +41,11 @@ impl LatticeSpec {
     pub fn index(&self, r: [i32; 3]) -> usize {
         (r[0] as usize * self.size[1] + r[1] as usize) * self.size[2] + r[2] as usize
     }
+    /// Position of the cell with an index, the inverse of [`LatticeSpec::index`].
+    pub fn position(&self, cell: usize) -> [i32; 3] {
+        let [_, ny, nz] = self.size;
+        [cell / nz / ny, cell / nz % ny, cell % nz].map(|v| v as i32)
+    }
     /// Number of cells.
     pub fn cells(&self) -> usize {
         self.size.iter().product()

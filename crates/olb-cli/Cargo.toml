@@ -11,9 +11,14 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Runs that several processes share, started by `mpirun`; see olb-comm.
+mpi = ["olb-comm/mpi"]
+
 [dependencies]
 olb-agent = { path = "../olb-agent" }
 olb-case = { path = "../olb-case" }
+olb-comm = { path = "../olb-comm" }
 olb-cosmo = { path = "../olb-cosmo" }
 olb-data = { path = "../olb-data" }
 olb-ml = { path = "../olb-ml" }

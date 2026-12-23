@@ -7,6 +7,7 @@
 
 mod block;
 mod layout;
+mod refined;
 mod statistics;
 mod super_lattice;
 
@@ -16,9 +17,10 @@ pub use olb_platform_simd::{
     Backend, BulkKernel, BulkKernels, GeneralisedNewtonian, Homogenised, Level, Model,
     OrderParameter, ShanChenBgk, SimdFloat,
 };
+pub use refined::{RefineError, Refined, finer_omega};
 pub use statistics::Statistics;
 pub use super_lattice::{
-    Around, Coupled, DynamicsId, LatticeError, ScalarField, Site, SuperLattice, couple,
+    Around, Coupled, DynamicsId, LatticeError, ScalarField, Site, SuperLattice, View, couple,
 };
 
 use olb_cell::{CellStatistic, LocalCell, Params};

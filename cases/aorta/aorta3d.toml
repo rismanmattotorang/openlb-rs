@@ -1,0 +1,47 @@
+# Flow in a human aorta that divides into two vessels.
+# Upstream example: examples/turbulence/aorta3d
+#
+# The surface belongs to OpenLB and is not part of this repository. Copy it next to this file:
+#   cp vendors/openlb/examples/turbulence/aorta3d/aorta3d.stl cases/aorta/
+#
+# Unlike upstream, which sets the inflow by a Bouzidi condition with a velocity, the openings
+# lie on the cells of two faces of the domain, half a cell inside the ends of the surface.
+name = "aorta3d"
+description = "Aorta with two outlets, blood set in motion within half a second"
+lattice = "D3Q19"
+
+[physics]
+length = 0.02246        # diameter of the inlet, m
+velocity = 0.45         # peak velocity at the inlet, m/s
+viscosity = 2.8436e-6   # 3 mPa s at 1055 kg/m³
+density = 1055.0
+
+[numerics]
+resolution = 20
+lattice_velocity = 0.0225
+collision = "smagorinsky_bgk"
+
+[domain]
+size = [0.0475, 0.1588, 0.0315]
+
+[vessel]
+shape = "stl"
+file = "aorta3d.stl"
+unit = 1e-3
+offset = [-0.198, -0.0906, -0.01]
+curved = true
+
+[[opening]]
+face = "y+"
+velocity = [0.0, -0.45, 0.0]
+profile = "round"
+
+# one pressure for both outlets
+[[opening]]
+face = "y-"
+pressure = 0.0
+
+[run]
+max_time = 0.51
+interval = 0.1
+start_up = 0.5

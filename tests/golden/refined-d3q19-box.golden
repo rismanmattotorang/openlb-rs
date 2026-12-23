@@ -1,0 +1,53 @@
+olb-golden 1
+unit refined/d3q19/box
+upstream 11b5b76e8c756623efbb815f796849f0f734ab60
+compiler gcc-15.1
+dq 3 19
+size 12 11 10
+from 3 4 3
+to 8 8 7
+omega 3ffc924924924924
+omega 3ff9ce739ce739cd
+coarse 0 0297ea103c2f9f25
+fine 0 e015133dd60b4ce5
+coarse 1 cf4a46eabc57b5b9
+fine 1 e7ea8803b8b02e06
+coarse 2 97d7d39a3b29457a
+fine 2 8f2d2a2e62b1d11c
+coarse 3 545ec8cf858055b4
+fine 3 ec3b68c5c02f49c3
+coarse 4 ba9c5f79fd06a4bd
+fine 4 5f83d05adcccd0f2
+coarse 5 7495d8a7625cd74b
+fine 5 69ff71786dcc9fc7
+coarse 6 3e9cc99340a12bb0
+fine 6 b86ea04e6c712902
+coarse 7 b68b4878f94b4383
+fine 7 2618ac1fb8ca685c
+coarse 8 d3b11fa4c4750149
+fine 8 01f488bb7a043138
+coarse 9 e8386d0ceb08ab84
+fine 9 6b5a5722babb6d0b
+coarse 10 1515de546be1d8ed
+fine 10 50f941997f9f8921
+coarse 11 246b19fb37574708
+fine 11 c06704c409e867a7
+coarse 12 c6c11d5df0d97af3
+fine 12 7f040fa4b1cbd4fe
+coarse 13 731a213589ca13b0
+fine 13 43372d31f87ea0a3
+coarse 14 335feab5d1944be2
+fine 14 c64f43df2d7fd12f
+coarse 15 2843ce0613c5f615
+fine 15 b516cbf4d2eccc5c
+coarse 16 b361ae5a592892aa
+fine 16 d6088ada1111beaf
+coarse 17 3797a9d96fca3f7d
+fine 17 cabf5a3e9ea34bbc
+coarse 18 7fc932ecfdb43435
+fine 18 1bf5682a28790ef0
+coarse 19 b0480101b052930a
+fine 19 943c4297eb0290bd
+coarse 20 08228210da8403a1
+fine 20 28b4440ecf128653
+eof

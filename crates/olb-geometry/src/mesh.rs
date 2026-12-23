@@ -119,6 +119,33 @@ impl Mesh {
         Self::new(triangles)
     }
 
+    /// A body of revolution around an axis along x through `axis`. The profile gives distances
+    /// along the axis and radii in metres, in ascending order; the ends are closed. The body
+    /// is a prism with 256 sides that has the area of the circles.
+    pub fn revolution(axis: Point, profile: &[[f64; 2]]) -> Result<Self, MeshError> {
+        const SIDES: usize = 256;
+        let turn = std::f64::consts::TAU / SIDES as f64;
+        let wider = (turn / turn.sin()).sqrt();
+        let [x0, y0, z0] = axis.si();
+        let at = |[x, r]: [f64; 2], k: usize| -> Vertex {
+            let (sin, cos) = (turn * (k % SIDES) as f64).sin_cos();
+            [x0 + x, y0 + r * wider * cos, z0 + r * wider * sin]
+        };
+        let mut triangles = Vec::new();
+        for k in 0..SIDES {
+            for p in profile.windows(2).filter(|p| p[0] != p[1]) {
+                let [a, b, c, d] = [at(p[0], k), at(p[0], k + 1), at(p[1], k), at(p[1], k + 1)];
+                triangles.extend([[a, b, c], [b, d, c]]);
+            }
+            if let [first, .., last] = profile {
+                let [low, high] = [first, last].map(|p| [x0 + p[0], y0, z0]);
+                triangles.push([low, at(*first, k + 1), at(*first, k)]);
+                triangles.push([high, at(*last, k), at(*last, k + 1)]);
+            }
+        }
+        Self::new(triangles)
+    }
+
     fn parse_text(bytes: &[u8]) -> Result<Vec<[Vertex; 3]>, MeshError> {
         let bad = |what: &str| MeshError::Format(what.to_string());
         let text = std::str::from_utf8(bytes)
@@ -396,6 +423,17 @@ mod tests {
             m.distance(Point::new(1.2, 0.0, 0.0), Point::new(-0.1, 0.0, 0.0))
                 .is_none()
         );
+    }
+
+    /// A cone with a step: closed, and as large as the formula says.
+    #[test]
+    fn a_revolution_has_the_volume_of_its_circles() {
+        let profile = [[0.0, 2.0], [3.0, 1.0], [3.0, 3.0], [4.0, 3.0]];
+        let m = Mesh::revolution(Point::new(-1.0, 5.0, 7.0), &profile).unwrap();
+        let exact = std::f64::consts::PI * (3.0 / 3.0 * (4.0 + 2.0 + 1.0) + 9.0);
+        assert!((m.volume() / exact - 1.0).abs() < 1e-9, "{}", m.volume());
+        assert!(m.contains(Point::new(2.5, 7.5, 7.0)) && !m.contains(Point::new(1.5, 7.5, 7.0)));
+        assert!(Mesh::revolution(Point::default(), &[]).is_err());
     }
 
     /// Two triangles back to back, many times: closed, and every one covers everything.

@@ -69,7 +69,7 @@ The skill `/port-unit` and the roles in `.claude/agents/` follow these steps; `d
 
 ## Current state
 
-Phases 0 to 5 are implemented. Phase 6 is in progress (`SPECS.md` §13.8 lists what is done and what is open). The CPU comes first: GPU work is a separate track (§13.9) that needs hardware, and nothing in it counts as done before it has run on a device. Before touching the time step or a boundary, read the findings in `SPECS.md` §3.1, above all F3 to F8 (exchange, operator order, initial state), F20 (inlining in SIMD code) and F11 (upstream's forced TRT is wrong; `Guo<Trt>` reproduces it, `ForcedTrt` is correct).
+Phases 0 to 5 are implemented. Phases 6 and 7 are implemented except for what `SPECS.md` §13.8 and §13.10 list as open; nothing has run on a cluster. The CPU comes first: GPU work is a separate track (§13.9) that needs hardware, and nothing in it counts as done before it has run on a device. Before touching the time step or a boundary, read the findings in `SPECS.md` §3.1, above all F3 to F8 (exchange, operator order, initial state), F20 (inlining in SIMD code) and F11 (upstream's forced TRT is wrong; `Guo<Trt>` reproduces it, `ForcedTrt` is correct).
 
 - `Order::Upstream` exists for bitwise comparison with OpenLB. Everything else uses `Order::Deterministic`.
 - A new collision model needs its plain form in `collision.rs`, a fast form in `fast.rs` with the equality test in `tests/properties.rs`, and an entry in `for_each_model!` of `olb-codegen`. The kernels follow from that.

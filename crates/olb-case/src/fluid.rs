@@ -13,7 +13,7 @@ use olb_descriptor::{D2Q5, D2Q9, D3Q7, D3Q19, D3Q27, Descriptor};
 use olb_dynamics::Viscosity;
 use olb_dynamics::advection_diffusion::{self, first_order_all};
 use olb_geometry::SuperGeometry;
-use olb_lattice::{BulkKernels, DynamicsId, Order, SuperLattice};
+use olb_lattice::{BulkKernels, DynamicsId, Order, SuperLattice, View};
 
 /// A lattice for the flow and the one that carries its temperature.
 pub(crate) trait Scheme<R: Float>: BulkKernels<R> {
@@ -155,6 +155,20 @@ pub(crate) struct Thermal<R: Float, H: Descriptor> {
     pub scale: Scale,
 }
 
+/// The temperature of the whole grid, where it is measured.
+pub(crate) struct Warmth<'a, R: Float, H: Descriptor> {
+    pub view: View<'a, R, H>,
+    pub scale: Scale,
+}
+
+impl<R: Float, H: Descriptor> Thermal<R, H> {
+    /// All processes must call it; only the first one gets the temperature.
+    pub fn view(&self) -> Option<Warmth<'_, R, H>> {
+        let (view, scale) = (self.lattice.view()?, self.scale);
+        Some(Warmth { view, scale })
+    }
+}
+
 impl Case {
     /// The viscosity law in lattice units.
     pub(crate) fn law<R: Float>(&self, c: &UnitConverter) -> Option<olb_dynamics::Rheology<R>> {
@@ -199,7 +213,7 @@ impl Case {
     pub(crate) fn viscosity_at_bound<R: Float, D: Descriptor>(
         &self,
         s: &Setup,
-        lattice: &SuperLattice<R, D>,
+        lattice: &View<R, D>,
     ) -> Option<f64> {
         self.rheology.as_ref()?;
         let bounds = OMEGA.map(R::from_f64);
@@ -327,7 +341,7 @@ impl Case {
             Transport::Trt => advection_diffusion::Transport::Trt,
             Transport::Rlb => advection_diffusion::Transport::Rlb,
         };
-        let mut lattice = SuperLattice::with_kernel(Box::new(model), s.lattice.clone(), params)?;
+        let mut lattice = s.spread(Box::new(model), params)?;
         lattice.order = Order::Deterministic;
         // the first wall in the list owns the corners that it shares with others
         let grid = s.geometry.grid();
@@ -378,7 +392,7 @@ impl Case {
     pub(crate) fn nusselt<R: Float, H: Descriptor>(
         &self,
         s: &Setup,
-        t: &Thermal<R, H>,
+        t: &Warmth<R, H>,
     ) -> Option<f64> {
         let h = self.heat.as_ref()?;
         let difference = h.temperature(Face::XMin)? - h.temperature(Face::XMax)?;
@@ -386,7 +400,7 @@ impl Case {
         // the same holds along z; a bounce-back cell itself has no temperature
         let [_, ny, nz] = s.geometry.grid().size().map(|n| n as i32);
         let rows = |n: i32| if n > 1 { 1..n - 1 } else { 0..1 };
-        let at = |x: i32, y: i32, z: i32| t.scale.kelvin(t.lattice.rho_u([x, y, z]).0.to_f64());
+        let at = |x: i32, y: i32, z: i32| t.scale.kelvin(t.view.rho_u([x, y, z]).0.to_f64());
         let (mut sum, mut weight) = (0.0, 0.0);
         for z in rows(nz) {
             for y in rows(ny) {

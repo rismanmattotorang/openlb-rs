@@ -340,18 +340,14 @@ impl Bodies {
     ///
     /// The method and the smooth edge are those of upstream's resolved particles; the force
     /// comes from the exchange of momentum with the porosity field instead of single links.
+    /// If several processes share the lattice, all of them must hold the same bodies and call
+    /// this; the bodies then move alike everywhere, with the bits of a single process.
     ///
     /// Upstream: src/particles/resolved/ and src/fsi/ @ 11b5b76e
     pub fn apply<R: Float, D: NavierStokes>(
         &mut self,
         flow: &mut SuperLattice<R, D>,
     ) -> Result<(), LatticeError> {
-        if flow.communicator().size() > 1 {
-            return Err(LatticeError::Unsupported(
-                "a body on several processes",
-                D::NAME,
-            ));
-        }
         let old = self.covered.iter().map(|c| c.cell);
         flow.change(old, |cell, _| {
             cell.set_density(R::one());
@@ -359,21 +355,27 @@ impl Bodies {
         });
         let (size, periodic) = (flow.spec().size, flow.spec().periodic);
         self.covered = self.cover(size, periodic, D::D);
-        let mut sums = vec![[[0.0f64; 3]; 2]; self.bodies.len()];
         let (bodies, covered) = (&self.bodies, &self.covered);
-        flow.change(covered.iter().map(|c| c.cell), |cell, k| {
+        let cells: Vec<_> = covered.iter().map(|c| c.cell).collect();
+        let mut drags = vec![[R::zero(); 3]; covered.len()];
+        flow.change(cells.iter().copied(), |cell, k| {
             let c = &covered[k];
             cell.set_density(R::from_f64(c.porosity));
             cell.set_velocity(bodies[c.body].at(c.arm).map(R::from_f64));
             let porosity = R::from_f64(c.porosity);
-            let drag = homogenised_drag::<R, D, _>(&cell.local(), porosity).map(R::to_f64);
+            drags[k] = homogenised_drag::<R, D, _>(&cell.local(), porosity);
+        });
+        let drags = flow.share(&cells, 3, |k, out| out.extend(drags[k]));
+        let mut sums = vec![[[0.0f64; 3]; 2]; self.bodies.len()];
+        for (c, drag) in covered.iter().zip(drags.as_chunks::<3>().0) {
+            let drag = drag.map(R::to_f64);
             let torque = cross(c.arm, drag);
             let sum = &mut sums[c.body];
             for d in 0..3 {
                 sum[0][d] += drag[d];
                 sum[1][d] += torque[d];
             }
-        });
+        }
         for (body, [force, torque]) in self.bodies.iter_mut().zip(sums) {
             (body.force, body.torque) = (force, torque);
             body.advance(self.gravity, D::D == 2);

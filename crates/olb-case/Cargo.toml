@@ -12,6 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+olb-comm = { path = "../olb-comm" }
 olb-core = { path = "../olb-core" }
 olb-descriptor = { path = "../olb-descriptor" }
 olb-cell = { path = "../olb-cell" }

@@ -279,6 +279,16 @@ pub(crate) enum Obstacle {
         #[serde(default)]
         curved: bool,
     },
+    /// A body of revolution around an axis along x, for example a nozzle.
+    Revolution {
+        /// Any point of the axis; the positions of the profile count from here.
+        from: [f64; 3],
+        /// Position along the axis and radius, in ascending order. Two points at the same
+        /// position make a step.
+        profile: Vec<[f64; 2]>,
+        #[serde(default)]
+        curved: bool,
+    },
     /// A closed surface from an STL file.
     Stl {
         /// Path relative to the case file.
@@ -327,6 +337,7 @@ impl Obstacle {
             Self::Cuboid { .. } | Self::Mask { .. } => false,
             Self::Sphere { curved, .. }
             | Self::Cylinder { curved, .. }
+            | Self::Revolution { curved, .. }
             | Self::Stl { curved, .. } => curved,
         }
     }
@@ -386,6 +397,9 @@ pub(crate) enum Profile {
     Uniform,
     /// Parabola between the walls; the given velocity is the peak.
     Parabolic,
+    /// Developed flow in a round pipe; the given velocity is the peak. The circle has the
+    /// centre and the area of the opening.
+    Round,
 }
 
 /// A face, or a moving wall, with a prescribed velocity or pressure.

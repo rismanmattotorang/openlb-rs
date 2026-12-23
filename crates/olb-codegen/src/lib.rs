@@ -13,6 +13,7 @@
 
 mod emit;
 mod optimise;
+pub mod stablehlo;
 pub mod wgsl;
 
 pub use emit::{Count, Dialect, body};

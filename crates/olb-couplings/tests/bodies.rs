@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Bodies in a flow against exact solutions, and porous media against Darcy's law (C11).
 use olb_cell::Params;
-use olb_couplings::{Bodies, Body, Disc, Shape};
+use olb_couplings::{Bodies, Body, Brick, Disc, Shape};
 use olb_descriptor::{D2Q9, D3Q19};
 use olb_dynamics::porous::porosity_from_permeability;
 use olb_lattice::{BlockSpec, BulkKernels, DynamicsId, Homogenised, LatticeSpec, SuperLattice};
@@ -142,4 +142,47 @@ fn a_disc_sinks_between_walls() {
         finals.push(b.velocity[0]);
     }
     assert!((finals[0] / finals[1] - 1.0).abs() < 0.01);
+}
+
+/// B4: the power number of a two-blade paddle in a cylindrical tank without baffles. In
+/// viscous flow it is A / Re with A = 14 + b/D (670 (d/D − 0.6)² + 185), after S. Nagata,
+/// K. Yokoyama and H. Maeda (1956), as tabulated by H. Furukawa, Y. Kato et al.,
+/// Int. J. Chem. Eng. 2012. The correlation itself scatters by about a tenth.
+#[test]
+#[ignore = "physics"]
+fn power_of_a_paddle() {
+    let (tank, paddle, blade, viscosity) = (40.0f64, 20.0f64, 8.0f64, 0.2);
+    let middle = 21.0;
+    let shape = blade / tank * (670.0 * (paddle / tank - 0.6f64).powi(2) + 185.0);
+    let nagata = 14.0 + shape;
+    let mut products = Vec::new();
+    for reynolds in [0.5, 2.0] {
+        let wall = |r: [i32; 3]| {
+            let [x, y, z] = r.map(f64::from);
+            (x - middle).hypot(y - middle) > 0.5 * tank || z < 0.5 || z > tank + 0.5
+        };
+        let mut l = lattice::<D3Q19>([43, 43, 42], [false; 3], 2, viscosity, wall);
+        l.initialize();
+        // turns per step
+        let n = reynolds * viscosity / (paddle * paddle);
+        let brick = Brick([0.5 * paddle, 1.0, 0.5 * blade]);
+        let centre = [middle, middle, 0.5 * (tank + 1.0)];
+        let spin = [0.0, 0.0, 2.0 * PI * n];
+        let mut bodies = Bodies::new(vec![Body::driven(brick, centre, [0.0; 3], spin)]);
+        let (steps, tail) = (3000, 1000);
+        let mut torque = 0.0;
+        for step in 0..steps {
+            bodies.apply(&mut l).unwrap();
+            l.step();
+            if step >= steps - tail {
+                torque -= bodies.bodies[0].torque[2] / f64::from(tail);
+            }
+        }
+        // Np Re, with Np = 2π n T / (n³ d⁵)
+        let product = 2.0 * PI * torque / (n * paddle.powi(3) * viscosity);
+        println!("Re {reynolds}: Np Re = {product:.2}, Nagata {nagata:.2}");
+        products.push(product);
+    }
+    assert!((products[0] / products[1] - 1.0).abs() < 0.05);
+    assert!(products.iter().all(|p| (p / nagata - 1.0).abs() < 0.15));
 }

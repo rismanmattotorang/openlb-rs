@@ -21,5 +21,8 @@ olb-lattice = { path = "../olb-lattice" }
 olb-boundary = { path = "../olb-boundary" }
 olb-cell = { path = "../olb-cell" }
 olb-comm = { path = "../olb-comm" }
+olb-functors = { path = "../olb-functors" }
 olb-geometry = { path = "../olb-geometry" }
+olb-io = { path = "../olb-io" }
 olb-testkit = { path = "../olb-testkit" }
+rayon.workspace = true

@@ -55,6 +55,30 @@ jobs:
           done
           cat out.*
           cmp bits.1 bits.2 && cmp bits.1 bits.4
+      - run: cargo build --release -p olb-cli --features mpi
+      - name: Run a case on one, two and three processes and compare all files
+        run: |
+          case="cases/cylinder2d.toml --resolution 10 --threads 1"
+          target/release/olb run $case --output one
+          for n in 2 3; do
+            mpirun --oversubscribe -n $n target/release/olb run $case --output on$n --mpi
+            diff -r one on$n
+          done
+      - name: A process that fails must end the others
+        run: |
+          case="cases/cylinder2d.toml --resolution 10 --threads 1 --mpi"
+          olb="target/release/olb run"
+          fails() {
+            code=0
+            timeout 120 mpirun --oversubscribe "$@" > log 2>&1 || code=$?
+            cat log
+            # 124: they had to be stopped, because they waited for each other
+            test $code -ne 0 && test $code -ne 124 && grep -q "error in process" log
+          }
+          fails -n 3 $olb $case --output /dev/null/x
+          fails -n 2 $olb $case --output a : -n 1 $olb missing.toml --mpi --output a
+          other="cases/cylinder2d.toml --resolution 12 --threads 1 --mpi"
+          fails -n 2 $olb $case --output a : -n 1 $olb $other --output a
       - name: Fetch OpenLB at the pinned commit
         run: |
           mkdir -p vendors/openlb && cd vendors/openlb && git init -q
@@ -63,6 +87,19 @@ jobs:
       - name: Benchmark P2 beside OpenLB
         env: { PRTE_MCA_rmaps_default_mapping_policy: ":oversubscribe", OMPI_MCA_rmaps_base_oversubscribe: "1" }
         run: lscpu | head -20 && cargo xtask bench P2 64
+
+  # The generated tensor program in a real tensor compiler: XLA on a CPU.
+  tensor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - run: pip install jax==0.4.30 jaxlib==0.4.30 "numpy<2.1"
+      - run: rustup show
+      - run: cargo run --release -p olb-lattice --example tensor_step -- tensor
+      - run: python3 crates/olb-lattice/examples/tensor_step.py tensor
 
   # Undefined behaviour in the unsafe ring buffer and what is built on it.
   miri:

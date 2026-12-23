@@ -53,20 +53,36 @@ impl MomentumExchange {
     /// Force on the body in lattice units, per unit of depth in two dimensions. Evaluate it
     /// after a completed step.
     ///
-    /// # Panics
-    /// If the lattice is spread over several processes: each of them sees a part of the body.
+    /// If several processes share the lattice, all of them must call it. Every one gets the
+    /// whole force, with the bits that a single process would find.
     pub fn force<R: Float, D: NavierStokes>(&self, lattice: &SuperLattice<R, D>) -> [f64; 3] {
-        let size = lattice.communicator().size();
-        assert!(
-            size == 1,
-            "the force on a body needs the whole lattice, not one of {size} parts"
-        );
-        let f = |r, i| lattice.population(r, i).map_or(0.0, Float::to_f64);
+        if lattice.communicator().size() == 1 {
+            return self.sum::<D>(|r, i| lattice.population(r, i).map_or(0.0, Float::to_f64));
+        }
+        // `sum` asks for the populations in the same order
+        let (mut cells, mut directions) = (Vec::new(), Vec::new());
+        for (solid, links) in &self.cells {
+            for &(i, fluid) in links {
+                cells.extend([fluid, *solid]);
+                directions.extend([i, usize::from(D::OPPOSITE[i])]);
+            }
+        }
+        let one = |k: usize, out: &mut Vec<R>| {
+            out.extend(lattice.population(cells[k], directions[k]));
+        };
+        let mut values = lattice.share(&cells, 1, one).into_iter();
+        self.sum::<D>(|_, _| values.next().map_or(0.0, Float::to_f64))
+    }
+
+    /// The force for populations that come from `f`, asked for in the order of the links: the
+    /// one that arrives in the fluid, then the one that arrives in the body.
+    fn sum<D: Descriptor>(&self, mut f: impl FnMut(Position, usize) -> f64) -> [f64; 3] {
         let mut total = [0.0; 3];
         for (solid, links) in &self.cells {
             let mut own = [0.0; 3];
             for &(i, fluid) in links {
-                let both = f(fluid, i) + f(*solid, usize::from(D::OPPOSITE[i]));
+                let into_fluid = f(fluid, i);
+                let both = into_fluid + f(*solid, usize::from(D::OPPOSITE[i]));
                 for (own, &c) in own.iter_mut().zip(&D::C[i]) {
                     *own -= f64::from(c) * both;
                 }

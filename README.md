@@ -145,13 +145,17 @@ Every line below comes from a command you can run.
 | Cylinder at Re = 20 | drag 1.6 % and lift 4 % from the reference on 10 cells per diameter; drag 0.7 % on 20 | `olb run cases/cylinder2d.toml` |
 | Vortex shedding at Re = 100 | Strouhal number 0.301 (reference 0.302), largest drag 2 % high, largest lift 5 % low | `olb run cases/cylinder2d_unsteady.toml` |
 | Flow behind a step at Re = 200 | reattaches 4.83 step heights behind it (reference 5.0) | `olb run cases/bstep2d.toml` |
-| Two-phase flow, moving solids and particle paths equal OpenLB | 15 recorded files; bitwise, except for two that use the system's exponential function | `cargo test -p olb-couplings -p olb-particles` |
+| Two-phase flow, moving solids, free surfaces, refined grids and particle paths equal OpenLB | 19 recorded files; bitwise, except for two that use the system's exponential function | `cargo test -p olb-couplings -p olb-particles -p olb-lattice` |
 | Rheology and heat transport equal OpenLB | 30 recorded files; bitwise, except where the system's power function differs | `cargo test -p olb-dynamics -p olb-couplings` |
 | Blood between plates | 0.2 % from the exact Casson profile on 40 cells | `olb run cases/blood_channel2d.toml` |
 | Cream in a pipe, with its rigid plug | 1.0 % from the exact Herschel–Bulkley profile on 40 cells | `olb run cases/cream_pipe3d.toml` |
 | Heated cavity at Ra = 10⁴ | velocities and Nusselt number within 0.8 % of published values | `olb run cases/natural_convection2d.toml` |
+| Nozzle of the FDA's benchmark at Re = 500 | peak velocity 0.757 m/s (published simulation 0.76); flow rate within 3 % in every section | `cargo xtask gate`, `cases/nozzle3d.toml` |
+| Stirred tank | power number 10 to 12 % below Nagata's correlation | `cargo xtask gate` |
+| Drops at a T-junction | area within 11 % of Garstecki's law at two flow ratios; 15 % of a drop dissolves on the way | `cargo xtask gate` |
+| Sloshing wave and drops with a free surface | frequency within 2 %; pressure in a drop within 0.6 % in 2-D and 4 % in 3-D | `cargo xtask gate` |
 | Lag time of a membrane | second order; 0.15 % from the exact value on 32 cells | `cargo test -p olb-cosmo` |
-| Processes do not matter | bitwise, on 1 to 4 processes | threads: `olb-couplings`; MPI: CI job `mpi` |
+| Processes do not matter | bitwise, on 1 to 4 processes; whole cases with all their files on 1 to 3 | threads: `cargo test -p olb-couplings -p olb-case`; MPI: CI job `mpi` |
 | Speed on one core | 1.03 to 1.29 times OpenLB SIMD | `cargo xtask bench P1 0 64 128` |
 | Speed on several processes | 1.08 to 1.12 times OpenLB SIMD on two, 0.78 to 0.87 times on four that share two cores | `cargo xtask bench P2 64`, [table](docs/benchmarks.md) |
 | Threads, blocks and restart do not matter | bitwise | `cargo test -p olb-case` |
@@ -169,7 +173,7 @@ Every line below comes from a command you can run.
 
 <p align="center"><sub>Lid-driven cavity at Re = 100, <code>olb run cases/cavity2d.toml</code>. Points: Ghia, Ghia and Shin (1982).</sub></p>
 
-**What we do not claim.** The learned models are small and were tested on two-dimensional cavities. The learned turbulence closure copies a classical one, to show the guard, and is 40 times slower. No real language model has driven openlb-rs yet; the tests use scripts. The speed was compared on one processor, one core and one collision model, with the fast kernels, which round differently from OpenLB. The exact kernels, which are the default and carry the bitwise guarantee, reached 0.98 to 1.17 times OpenLB SIMD. There is no GPU support yet. MPI works in the library, but the exchange between processes costs more than OpenLB's; `olb run` uses one process. On voxelised curved walls the wall shear stress is right on average and up to a third off at single points. Results are for research use, not for clinical decisions.
+**What we do not claim.** The learned models are small and were tested on two-dimensional cavities. The learned turbulence closure copies a classical one, to show the guard, and is 40 times slower. No real language model has driven openlb-rs yet; the tests use scripts. The speed was compared on one processor, one core and one collision model, with the fast kernels, which round differently from OpenLB. The exact kernels, which are the default and carry the bitwise guarantee, reached 0.98 to 1.17 times OpenLB SIMD. There is no GPU support yet. `olb run --mpi` uses several processes, but nobody has run it on a cluster yet. Refined grids and free surfaces work in the library, on one process, and not in case files. On voxelised curved walls the wall shear stress is right on average and up to a third off at single points. Results are for research use, not for clinical decisions.
 
 ## How it works
 
@@ -211,8 +215,9 @@ The full gate and the benchmark need OpenLB and GCC; [here is how to fetch it](t
 | 3 Control plane | server, agent interface, Studio, terminal view, GPU shader generation | built |
 | 4 Production core | blood and cream rheology, heat and diffusion, medical geometry, MPI | built |
 | 5 Intelligence | differentiable simulation, guarded AI field models, optimisation | built |
-| **6 Breadth** | two-phase flow, moving bodies, particles, uncertainty; open: refinement, free surface, patient geometry | **in progress** |
-| 7 and 8 | large clusters, research | planned |
+| **6 Breadth** | two-phase flow, free surfaces, moving bodies, particles, refinement, uncertainty; open: aneurysms, airways, DICOM | **in progress** |
+| 7 Scale | cases on several processes, with the same bits | built; not yet run on a cluster |
+| 8 Research | time steps as tensor programs for XLA; open: TPUs, learned fields in another engine | started |
 | GPU track | WebGPU and CUDA backends, on their own schedule | waits for hardware |
 
 Each phase ends at a gate with measurable criteria: [SPECS.md, section 13](SPECS.md#13-roadmap-and-gates).

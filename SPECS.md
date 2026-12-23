@@ -168,7 +168,12 @@ The following were found in Phase 6.
 | F36 | Upstream's drag on small particles is implicit, but gravity is added outside of it. By the formula, a particle then sinks too fast by `g Δt`, which matters when its response time is of the order of a time step | gravity is part of the implicit step; without gravity the paths equal OpenLB bitwise | `olb-particles` |
 | F37 | A droplet reaches its contact angle slowly: after 40,000 steps one that started at 90° stood at 49° to 52° on its way to 45°. A test that stops early measures the start | the test starts 10° off and allows 4°; the largest error was 3.3°, at 120° | `olb-couplings`: `tests/droplets.rs` |
 | F38 | A body in a periodic channel drives a flow around the period, and its velocity comes out 1.6 times that of an endless channel | such tests close the ends | `olb-couplings`: `tests/bodies.rs` |
+| F39 | In upstream's refinement the layer of cells that both grids share collides on neither. Populations that run along it never leave it, so the layer passes on neither the body force nor the full shear stress: a channel with three grids is wrong by 15.6 % of its largest velocity | the shared layer collides on the coarse grid (`Refined::new`): 0.11 %. `Refined::like_upstream` equals OpenLB bitwise and is for comparisons only | `olb-lattice`: `refined.rs`; `olb-couplings`: `tests/refined.rs` |
+| F40 | Upstream's surface tension at free surfaces (`plicCube` and the curvature in `freeSurfaceHelpers.hh`) is taken from FluidX3D, as its own comments say. The licence of FluidX3D does not allow commercial use | this part is not ported and nothing of it is recorded; the curvature here comes from height functions (Cummins et al. 2005). Whoever ships OpenLB itself should settle the point with its authors | `olb-couplings`: `surface.rs` |
+| F41 | By its formula, upstream's surface tension is right in 3-D, where the curvature is the mean one, and twice too large in 2-D, where the same factor 6 meets the full curvature. This was read, not measured | the pressure step is `σ` times the sum of the principal curvatures | `olb-couplings`: `tests/surface.rs` |
+| F42 | A gas cell that joins the surface starts with an equilibrium that ignores half of the body force; cells at the start of a run take it into account | kept, so that replays are bitwise equal | `olb-couplings`: `surface.rs` |
 | F43 | The potential of Shan and Chen (1994) uses the exponential function, whose last bit no standard fixes: with the maths libraries of macOS 15 and Linux, OpenLB itself records different bits | this potential is compared to rounding (1e-12), cell by cell; Carnahan and Starling's takes the same coupling through the bitwise test (T1) | `olb-couplings`, `xtask` |
+| F44 | Openings of the free-energy model. (a) A pure fluid settles a little away from an order parameter of ±1 where its surface is curved; an inlet that prescribes exactly ±1 then carries a step, the model answers it with a force, and only about 70 % of the set flow came in. (b) With a mobility of 1 about 15 % of the second fluid that enters a T-junction leaves dissolved in the main stream; with a mobility of 0.1 nothing dissolves, but the main inlet stalls. (c) The model keeps an order parameter at rest in the population that does not move, so cells that do not collide cannot be openings, and a start from the equilibrium of a fluid disturbs the first steps | (a) the order parameter of an inlet follows the cell inside within 0.1; the flow that enters is then within 2 % of the set one. (b) kept and stated; the test of B6 uses a mobility of 1. (c) openings need the bulk dynamics and a layer of cells without dynamics behind them, and the test starts from the state at rest | `olb-couplings`: `ports.rs`, `tests/junction.rs` |
 
 The paper still describes the design of v1.0. Where the two differ, this section is right; F3 to F6 qualify the statements of Theorems 7 and 8 there.
 
@@ -322,10 +327,10 @@ OpenLB's generated `*.cse.h` files are not translated. They serve as an expressi
 | GPU NVIDIA native | emitted CUDA C, NVRTC, `cudarc`; `cuMemMap` ring buffer | f32, f64 | 2 | mature host bindings |
 | GPU AMD native (HIP) | OpenLB `GPU_HIP` platform through `olb-platform-ffi` | f32, f64 | 3 | no maintained high-level Rust binding |
 | Intel XPU (oneAPI, SYCL) | OpenLB `GPU_SYCL` platform through `olb-platform-ffi` | f32, f64 | 3 | `oneapi-rs` is experimental |
-| TPU | StableHLO emitter from the same SSA (research item R-TPU) | f32 | 4 | no Rust path; see below |
+| TPU | StableHLO emitter from the same SSA (research item R-TPU) | f32, f64 | 4 | no Rust path; see below |
 | NVIDIA `cuda-oxide` | optional replacement of the CUDA C emitter | — | watch | research-stage upstream |
 
-**TPU statement.** A TPU executes tensor programs compiled through XLA. No Rust runtime targets it. By Proposition 11 and Theorem 5 an LBM step is a tensor program (elementwise collision plus one `roll` per population), which is how JAX-based solvers such as XLB reach XLA devices. openlb-rs therefore treats the TPU as (a) an inference device for field models served outside the process, available from Tier 1, and (b) a solver target through a StableHLO emitter, a Tier 4 research item with no committed date. The specification does not claim TPU solver support.
+**TPU statement.** A TPU executes tensor programs compiled through XLA. No Rust runtime targets it. By Proposition 11 and Theorem 5 an LBM step is a tensor program (elementwise collision plus one `roll` per population), which is how JAX-based solvers such as XLB reach XLA devices. openlb-rs therefore treats the TPU as (a) an inference device for field models served outside the process, available from Tier 1, and (b) a solver target through StableHLO. `olb_codegen::stablehlo::step` prints one time step of a periodic box with bounce-back walls as a tensor program; a test interprets its text in lock-step with the solver (T1), and CI runs it with XLA on a CPU. It has not run on a TPU, it has no openings, and nothing in openlb-rs starts it. The specification does not claim TPU solver support.
 
 ### 5.2 Periodic shift per backend
 
@@ -537,6 +542,7 @@ Each pack ships cases, parameter libraries, functors and report templates; it ad
 | sha2 | 0.10 | MIT/Apache-2.0 | checksums of data sets and runs (`olb-data`) |
 | ratatui | 0.30 | MIT | terminal frontend (`olb-tui`) |
 | naga | 31.0 | MIT/Apache-2.0 | validates shaders; tests of `olb-codegen` only |
+| jax, jaxlib (Python) | 0.4.30 | Apache-2.0 | runs the tensor program with XLA in the CI job `tensor` only |
 | mpi (rsmpi) | 0.8 | MIT/Apache-2.0 | MPI (`olb-comm`), only with the feature `mpi` |
 | rustix | 1.1 | Apache-2.0 WITH LLVM-exception, Apache-2.0 or MIT | memory mapping (`olb-vmem`); processor time in the benchmark |
 
@@ -682,8 +688,8 @@ Phases are ordered by dependency and closed by gates, not by dates. The week est
 | 4 Production core | generalised Newtonian fluids, advection–diffusion and heat, STL and mask geometry, MPI, first `olb-bio` and `olb-cosmo` cases, Zarr | **G4**, below | **implemented** |
 | 5 Intelligence | `olb-ad`, `olb-data`, `olb-ml` with guard, `olb-opt`, Smiley Core language plane | **G5**, below | **implemented** |
 | 6 Breadth | multiphase, free surface, particles, FSI, refinement, uncertainty; packs complete | **G6**, below | in progress |
-| 7 Scale | multi-node scaling | **G7** scaling within 5 % of OpenLB; needs a cluster | deferred |
-| 8 Research | StableHLO emitter, Smiley Core field plane | per item | |
+| 7 Scale | cases on several processes, multi-node scaling | **G7**, Section 13.10; scaling within 5 % of OpenLB needs a cluster | software implemented, scaling **not verified** |
+| 8 Research | StableHLO emitter, Smiley Core field plane | per item, Section 13.11 | emitter implemented, not run on a TPU; field plane open (O2) |
 | GPU track | wgpu backend, CUDA native, HIP and SYCL through FFI, native viewer | T1′ across backends; ≥ 0.8× OpenLB CUDA f32 through wgpu, ≥ 0.95× native; needs hardware (O4) | deferred |
 
 The project has no GPU for development at present (O4), so the CPU comes first. The GPU work is a track of its own that can start after any phase, and nothing in Phases 4 to 6 may depend on it. **Everything in the GPU track is unverified until it has run on a device**; a shader that validates is not a backend that works.
@@ -759,7 +765,7 @@ Two of the four instruction sets have run: AVX2 on the reference machine and NEO
 | Processes do not change the bits | threads: `olb-couplings`: `tests/distributed.rs`; MPI: the job `mpi` in CI, `cargo xtask bench P2` |
 | P2 on one machine next to OpenLB | `docs/benchmarks.md` |
 
-**Open.** `olb run` uses one process; MPI is offered by the library, where checkpoints and forces need a lattice in one process. Heat cannot be combined with openings, obstacles or vessels yet. H1 and H2 (aorta, aneurysm) need their STL files and curved walls with openings on them; they are part of Phase 6, as are DICOM and Windkessel outlets.
+**Open.** Heat cannot be combined with openings, obstacles or vessels yet. H1 to H3, DICOM and Windkessel outlets are part of Phase 6 (Section 13.8).
 
 ### 13.7 Gate G5
 
@@ -790,11 +796,15 @@ Two of the four instruction sets have run: AVX2 on the reference machine and NEO
 | Rigid bodies: torque of a turning disc within 4 %, velocity of a sinking disc within 5 % of the exact solutions (measured: 2.2 % and 2.0 %) | done | same |
 | Paths of small particles equal OpenLB bitwise (T1); settling velocities; H5 in its simplest form, deposition in a channel within 0.01 of the exact share | done | `olb-particles`: `tests/particles.rs` |
 | Polynomial chaos equals OpenLB to rounding (T2); mean and deviation of a decaying vortex with uncertain viscosity within 1 % | done | `olb-uq`: `tests/chaos.rs` |
-| Refinement: a finer grid in a part of the domain | open | |
-| Free surface | open | |
-| H1 aorta, H2 aneurysm, H3 FDA nozzle, H5 in an airway, B4 power number, B6 T-junction | open | |
+| Refinement: finer grids in parts of the domain | done, one process; not yet in case files | T1: `boxes_in_lock_step` (D2Q9, D3Q19, 20 steps, one and two blocks); a channel with three grids is within 0.11 % (F39) |
+| Free surface equals OpenLB bitwise without surface tension, 400 steps in 2-D and 200 in 3-D (T1); with openlb-rs's own surface tension the pressure in a drop is within 0.6 % (2-D) and 4 % (3-D) of Laplace, and a standing wave within 2 % of the exact frequency | done, one process; not yet in case files | `olb-couplings`: `tests/surface.rs` (F40 to F42) |
+| H3 the FDA's nozzle at a throat Reynolds number of 500: peak velocity at the sudden expansion within 4 % of a published simulation (measured: 0.757 against 0.76 m/s), flow rate within 3.5 % in nine sections (measured: 2.8 %) | done against the simulation; the FDA's measurements are not compared yet | `olb-case`: `tests/vessels.rs`, `cases/nozzle3d.toml` |
+| B4 power number of a two-blade paddle in a tank without baffles within 15 % of Nagata's correlation (measured: 10 % and 12 % below it) | done | `olb-couplings`: `tests/bodies.rs` |
+| H1 aorta of OpenLB's example on the same grid spacing after 0.5 s: flow through three sections within 3 %, share of each branch within 5 % of the inflow | done with an open question: 50 % of the blood takes the first branch, 46 % in OpenLB, and the reason is not known; the wall shear stress is not compared | `olb-case`: `tests/vessels.rs`, `cases/aorta/aorta3d.toml`; needs `vendors/openlb` for the surface |
+| B6 drops at a T-junction in two dimensions, capillary number 0.01: area of a drop within 12 % of Garstecki's 1 + Qd/Qc widths squared at flow ratios of 0.25 and 0.5 (measured: 1.17 against 1.25, and 1.66 and 1.63 against 1.5), one drop like the next within 3 % | done with a limit: a drop holds 85 % of what came in during its period, the rest dissolves in the main stream (F44); no comparison in three dimensions | `olb-couplings`: `tests/junction.rs` |
+| H2 aneurysm, H5 in an airway | open | their vessels end in planes that are not normal to an axis, which an opening of a case cannot follow |
 
-**Open.** The two-phase models, bodies, particles and uncertainty are offered by the library; case files cannot describe them yet. Bodies need a lattice in one process and do not touch each other. Particles do not act on the flow.
+**Open.** The two-phase models, bodies, particles and uncertainty are offered by the library; case files cannot describe them yet. Bodies do not touch each other. Refinement, the free surface and the openings for two fluids need a lattice in one process. Particles do not act on the flow.
 
 ### 13.9 GPU track
 
@@ -812,6 +822,27 @@ What the CPU code already provides for this track:
 - `SuperLattice` is not generic over the collision model and calls it once per row (F14). The seam is one public trait, `BulkKernel`: a device backend implements it, or a user a model of their own.
 - Boundary operators declare what they read, which is what a device needs for its halo exchange.
 - Frontends see the solver only through the control plane.
+
+### 13.10 Gate G7
+
+| Criterion | State | Evidence |
+|---|---|---|
+| A checkpoint, the force on a wall and moving bodies have the same bits on 1 to 4 processes and any blocks | done | `olb-couplings`: `tests/distributed.rs`, with threads in the place of processes |
+| A case gives the same report and the same files (image, series, checkpoint) on 1, 2 and 3 processes, also after a restart | done with threads in the place of processes; with MPI, CI compares the image and the checkpoint of one case without a restart | `olb-case`: `tests/processes.rs`; the job `mpi` |
+| The exchange moves rows of numbers instead of single ones | done | `olb-lattice`: `runs_keep_every_value`; its rates are not in `docs/benchmarks.md` yet |
+| P2 from one to many nodes, weak and strong, within 5 % of OpenLB | **not verified**: no cluster (O4) | |
+
+How several processes share a case: all of them read it and build the same geometry; every process holds the blocks whose middle falls into its share of the cells. Process 0 gathers the fields to measure, to write and to show them, so it needs memory for one copy of the density and the velocity of the whole grid, and for one of the populations when it writes a checkpoint. On a restart every process reads the whole checkpoint into memory. That is a limit for grids that do not fit into one node. The observer is asked to stop once per interval instead of before every step. A process that fails or panics ends all others (CI checks a failing output, a missing file and a different case). The number of blocks is that of process 0. Blocks are halved until there are enough, so a number of processes that is not a power of two gets unequal shares.
+
+**Open.** Communication and computation do not overlap. Files are written by one process. `olb-serve` starts runs in its own process only.
+
+### 13.11 Phase 8
+
+| Item | State | Evidence |
+|---|---|---|
+| StableHLO emitter for every collision model | done for BGK, TRT, Smagorinsky and BGK with force, which are compared with the solver over 20 steps (T1); the other models use the same path without a test; **not verified** on a TPU | `olb-lattice`: `tests/stablehlo.rs`; the CI job `tensor` with XLA on a CPU |
+| Smiley Core field plane | open: no model needs it yet (O2) | |
+| `cuda-oxide` | open: belongs to the GPU track | |
 
 ---
 

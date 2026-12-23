@@ -6,9 +6,13 @@
 #![forbid(unsafe_code)]
 
 mod bodies;
+mod ports;
+mod surface;
 mod two_phase;
 
 pub use bodies::{Ball, Bodies, Body, Brick, Disc, Motion, Shape};
+pub use ports::{Port, PortKind, Ports};
+pub use surface::{Content, FreeSurface, SurfaceSettings};
 pub use two_phase::{FreeEnergy, FreeEnergySettings, Potential, ShanChen, ShanChenSettings};
 
 use olb_core::Float;

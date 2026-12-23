@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// One of several equal processes.
-pub trait Communicator: Send + Sync {
+pub trait Communicator: std::fmt::Debug + Send + Sync {
     /// Number of this process, from 0.
     fn rank(&self) -> usize;
     /// Number of processes.
@@ -24,6 +24,18 @@ pub trait Communicator: Send + Sync {
     /// and length in bytes. The result has the order of `from`. Every process must call this
     /// at the same point of the program.
     fn exchange(&self, send: Vec<(usize, Vec<u8>)>, from: &[(usize, usize)]) -> Vec<Vec<u8>>;
+    /// The value that process 0 has, on every process. All of them must call it.
+    fn agree(&self, value: f64) -> f64 {
+        let (me, size) = (self.rank(), self.size());
+        if me == 0 {
+            let bytes = value.to_le_bytes().to_vec();
+            let send = (1..size).map(|p| (p, bytes.clone())).collect();
+            self.exchange(send, &[]);
+            return value;
+        }
+        let got = self.exchange(Vec::new(), &[(0, 8)]).concat();
+        got.try_into().map_or(value, f64::from_le_bytes)
+    }
 }
 
 /// The only process.
@@ -44,6 +56,7 @@ impl Communicator for Solo {
 
 /// Threads of one program in the place of processes. With it, every test of the distributed
 /// lattice runs without MPI.
+#[derive(Debug)]
 pub struct Threads {
     rank: usize,
     to: Vec<Sender<Vec<u8>>>,
