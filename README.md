@@ -145,7 +145,7 @@ Every line below comes from a command you can run.
 | Cylinder at Re = 20 | drag 1.6 % and lift 4 % from the reference on 10 cells per diameter; drag 0.7 % on 20 | `olb run cases/cylinder2d.toml` |
 | Vortex shedding at Re = 100 | Strouhal number 0.301 (reference 0.302), largest drag 2 % high, largest lift 5 % low | `olb run cases/cylinder2d_unsteady.toml` |
 | Flow behind a step at Re = 200 | reattaches 4.83 step heights behind it (reference 5.0) | `olb run cases/bstep2d.toml` |
-| Two-phase flow, moving solids and particle paths equal OpenLB | 15 recorded files, bitwise | `cargo test -p olb-couplings -p olb-particles` |
+| Two-phase flow, moving solids and particle paths equal OpenLB | 15 recorded files; bitwise, except for two that use the system's exponential function | `cargo test -p olb-couplings -p olb-particles` |
 | Rheology and heat transport equal OpenLB | 30 recorded files; bitwise, except where the system's power function differs | `cargo test -p olb-dynamics -p olb-couplings` |
 | Blood between plates | 0.2 % from the exact Casson profile on 40 cells | `olb run cases/blood_channel2d.toml` |
 | Cream in a pipe, with its rigid plug | 1.0 % from the exact Herschel–Bulkley profile on 40 cells | `olb run cases/cream_pipe3d.toml` |

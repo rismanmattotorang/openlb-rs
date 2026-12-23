@@ -168,6 +168,7 @@ The following were found in Phase 6.
 | F36 | Upstream's drag on small particles is implicit, but gravity is added outside of it. By the formula, a particle then sinks too fast by `g Δt`, which matters when its response time is of the order of a time step | gravity is part of the implicit step; without gravity the paths equal OpenLB bitwise | `olb-particles` |
 | F37 | A droplet reaches its contact angle slowly: after 40,000 steps one that started at 90° stood at 49° to 52° on its way to 45°. A test that stops early measures the start | the test starts 10° off and allows 4°; the largest error was 3.3°, at 120° | `olb-couplings`: `tests/droplets.rs` |
 | F38 | A body in a periodic channel drives a flow around the period, and its velocity comes out 1.6 times that of an endless channel | such tests close the ends | `olb-couplings`: `tests/bodies.rs` |
+| F43 | The potential of Shan and Chen (1994) uses the exponential function, whose last bit no standard fixes: with the maths libraries of macOS 15 and Linux, OpenLB itself records different bits | this potential is compared to rounding (1e-12), cell by cell; Carnahan and Starling's takes the same coupling through the bitwise test (T1) | `olb-couplings`, `xtask` |
 
 The paper still describes the design of v1.0. Where the two differ, this section is right; F3 to F6 qualify the statements of Theorems 7 and 8 there.
 
@@ -780,7 +781,7 @@ Two of the four instruction sets have run: AVX2 on the reference machine and NEO
 
 | Criterion | State | Evidence |
 |---|---|---|
-| Shan–Chen with two potentials and the free-energy model of two fluids equal OpenLB bitwise over 20 steps, 2-D and 3-D, on any blocks (T1) | done | `olb-couplings`: `tests/phases.rs` |
+| Shan–Chen with two potentials and the free-energy model of two fluids equal OpenLB bitwise over 20 steps, 2-D and 3-D, on any blocks (T1; the potential of 1994 to rounding, F43) | done | `olb-couplings`: `tests/phases.rs` |
 | C9 pressure in a droplet within 3 % of Young and Laplace; densities of liquid and vapour within 2 % of Maxwell's rule near the critical point | done | `olb-couplings`: `tests/droplets.rs` |
 | C9, B3 contact angles from 45° to 120° within 4° | done | same |
 | B2 a droplet in slow shear against Taylor's theory | done | same |

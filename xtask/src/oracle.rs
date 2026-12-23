@@ -393,6 +393,31 @@ pub fn record(filter: Option<&str>) -> Res {
     record_into(&root().join("tests/golden"), filter)
 }
 
+/// Files whose numbers come from the exponential function. Its last bit depends on the maths
+/// library of the system, so they are compared to rounding (finding F43).
+const ROUNDED: &str = "shan_chen_94";
+
+/// Do two golden files hold the same numbers up to rounding? Hashes of whole fields are left
+/// out; the fields themselves are in the file.
+fn nearly(a: &str, b: &str) -> bool {
+    // numbers are written as 16 digits; anything shorter is a count or a name
+    let real = |w: &str| {
+        let bits = u64::from_str_radix(w, 16).ok().filter(|_| w.len() == 16);
+        bits.map(f64::from_bits)
+    };
+    let word = |(a, b): (&str, &str)| {
+        a == b
+            || matches!((real(a), real(b)),
+                (Some(x), Some(y)) if (x - y).abs() <= 1e-12 * y.abs().max(1.0))
+    };
+    let line = |(a, b): (&str, &str)| {
+        let (a, b): (Vec<_>, Vec<_>) = (a.split(' ').collect(), b.split(' ').collect());
+        let hash = a[0] == "step" && b[0] == "step" && a.get(1) == b.get(1);
+        hash || (a.len() == b.len() && a.into_iter().zip(b).all(word))
+    };
+    a.lines().count() == b.lines().count() && a.lines().zip(b.lines()).all(line)
+}
+
 /// Re-record and compare byte for byte. The compiler line is ignored so that a
 /// different GCC version can confirm the same values.
 pub fn verify() -> Res {
@@ -428,7 +453,13 @@ pub fn verify() -> Res {
     };
     let mut bad = Vec::new();
     for name in &a {
-        if read(fresh.join(name))? != read(kept.join(name))? {
+        let (new, old) = (read(fresh.join(name))?, read(kept.join(name))?);
+        let same = if name.contains(ROUNDED) {
+            nearly(&new, &old)
+        } else {
+            new == old
+        };
+        if !same {
             bad.push(name.clone());
         }
     }
@@ -437,5 +468,22 @@ pub fn verify() -> Res {
         Ok(())
     } else {
         Err(format!("golden files differ: {}", bad.join(", ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounding_is_no_difference_but_more_is() {
+        let bits = |v: f64| format!("{:016x}", v.to_bits());
+        let file =
+            |hash: &str, v: f64| format!("size 1 2\nstep 3 {hash}\nf {} {}", bits(1.0), bits(v));
+        let old = file("00ff", 5.5);
+        assert!(nearly(&file("00aa", 5.5 + 1e-14), &old));
+        assert!(!nearly(&file("00ff", 5.5 + 1e-9), &old));
+        assert!(!nearly(&old.replace("step 3", "step 4"), &old));
+        assert!(!nearly("size 1 2", &old));
     }
 }

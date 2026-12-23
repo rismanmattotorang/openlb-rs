@@ -66,30 +66,39 @@ fn spec(g: &Golden, parts: [usize; 3]) -> LatticeSpec {
     }
 }
 
+/// `rounded` compares the numbers to rounding instead of their bits.
 fn compare<D: Descriptor>(
     g: &Golden,
     what: &str,
     keys: [&str; 2],
     step: i64,
     l: &SuperLattice<f64, D>,
+    rounded: bool,
 ) {
     let line = g.all(keys[0]).find(|k| k.int(0) == step).unwrap();
     if step == 1 || step == 20 {
         let skip = if step == 1 { 0 } else { l.spec().cells() };
         for (r, want) in l.spec().iter().zip(g.all(keys[1]).skip(skip)) {
-            let pops = l.populations(r).unwrap();
-            assert_bits(
-                &format!("{what} {} step {step} cell {r:?}", keys[0]),
-                pops.as_ref(),
-                &want.reals(),
-            );
+            let (pops, want) = (l.populations(r).unwrap(), want.reals());
+            let what = format!("{what} {} step {step} cell {r:?}", keys[0]);
+            if rounded {
+                let near = |(a, b): (&f64, &f64)| (a - b).abs() <= 1e-12 * b.abs().max(1.0);
+                assert!(pops.as_ref().iter().zip(&want).all(near), "{what}");
+            } else {
+                assert_bits(&what, pops.as_ref(), &want);
+            }
         }
     }
-    assert_eq!(hash(l), line.bits(1), "{what}: {}, step {step}", keys[0]);
+    if !rounded {
+        assert_eq!(hash(l), line.bits(1), "{what}: {}, step {step}", keys[0]);
+    }
 }
 
 fn single<D: BulkKernels<f64>>(case: &str, potential: Potential, strength: f64) {
     let what = format!("phases/{}/{case}", D::NAME);
+    // no standard fixes the last bit of the exponential function, so OpenLB records other
+    // bits with another maths library (F43)
+    let rounded = potential == Potential::ShanChen94;
     let g = Golden::load(&what);
     let run = |parts, check: bool| {
         let p = Params::new(g.one("omega").real(0));
@@ -119,7 +128,7 @@ fn single<D: BulkKernels<f64>>(case: &str, potential: Potential, strength: f64) 
                 coupling.apply(&mut l).unwrap();
             }
             if check {
-                compare(&g, &what, ["step", "f"], step, &l);
+                compare(&g, &what, ["step", "f"], step, &l, rounded);
             }
         }
         hash(&l)
@@ -174,8 +183,8 @@ fn two_fluids<D: BulkKernels<f64>>() {
                 coupling.apply(&mut flow, &mut order).unwrap();
             }
             if check {
-                compare(&g, &what, ["flow", "f"], step, &flow);
-                compare(&g, &what, ["order", "h"], step, &order);
+                compare(&g, &what, ["flow", "f"], step, &flow, false);
+                compare(&g, &what, ["order", "h"], step, &order, false);
             }
         }
         [hash(&flow), hash(&order)]
