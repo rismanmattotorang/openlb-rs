@@ -138,6 +138,9 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - run: rustup show
+      # xtask hands its own toolchain on, so the target in apps/gui/rust-toolchain.toml is
+      # not installed by itself
+      - run: rustup target add wasm32-unknown-unknown
       - uses: actions/cache@v6
         with:
           path: |
