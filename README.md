@@ -157,7 +157,7 @@ Every line below comes from a command you can run.
 | Lag time of a membrane | second order; 0.15 % from the exact value on 32 cells | `cargo test -p olb-cosmo` |
 | Processes do not matter | bitwise, on 1 to 4 processes; whole cases with all their files on 1 to 3 | threads: `cargo test -p olb-couplings -p olb-case`; MPI: CI job `mpi` |
 | Speed on one core | 1.03 to 1.29 times OpenLB SIMD | `cargo xtask bench P1 0 64 128` |
-| Speed on several processes | 1.08 to 1.12 times OpenLB SIMD on two, 0.78 to 0.87 times on four that share two cores | `cargo xtask bench P2 64`, [table](docs/benchmarks.md) |
+| Speed on several processes | 1.19 to 1.39 times OpenLB SIMD on two, 0.89 times on four that share two cores | `cargo xtask bench P2 64`, [table](docs/benchmarks.md) |
 | Threads, blocks and restart do not matter | bitwise | `cargo test -p olb-case` |
 | A run through the server equals a direct one | bitwise | `cargo test -p olb-serve` |
 | An agent sets up, runs and judges a channel flow; what it may not do is refused | scripted agent; not yet tried with a language model | `cargo test -p olb-agent` |

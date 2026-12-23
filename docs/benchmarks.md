@@ -67,7 +67,20 @@ An earlier version of the same day read the end of each row first. It reached a 
 | 64 | f32 | 2 | 159.0 | 172.3 | 1.08 |
 | 64 | f32 | 4 | 194.1 | 151.7 | 0.78 |
 
-All process counts gave the same bits. Four processes share two cores here, so the last rows say nothing about scaling on real cores. They do show that openlb-rs loses more than OpenLB when it exchanges halos: the ratio falls from one process to two as well. At that commit the exchange copied single numbers. It now moves rows of them; the job `mpi` of the next CI run measures it. A measurement on a machine with many cores is still missing.
+All process counts gave the same bits. Four processes share two cores here, so the last rows say nothing about scaling on real cores. They do show that openlb-rs loses more than OpenLB when it exchanges halos: the ratio falls from one process to two as well. At that commit the exchange copied single numbers. It now moves rows of them.
+
+The same command with the new exchange, run [51298410300](https://github.com/rismanmattotorang/openlb-rs/actions/runs/51298410300). The runner was another machine (AMD EPYC 9V45, 4 logical processors), so only the ratios can be compared with the table above:
+
+| Edge | Scalar | Processes | OpenLB SIMD | openlb-rs | Ratio | Load |
+|---|---|---|---|---|---|---|
+| 64 | f64 | 1 | 71.6 | 79.3 | 1.11 | 2.50 1.74 0.77 |
+| 64 | f64 | 2 | 118.9 | 141.1 | 1.19 | 2.50 1.74 0.77 |
+| 64 | f64 | 4 | 120.6 | 107.0 | 0.89 | 2.50 1.74 0.77 |
+| 64 | f32 | 1 | 120.4 | 180.3 | 1.50 | 2.50 1.74 0.77 |
+| 64 | f32 | 2 | 223.6 | 311.6 | 1.39 | 2.50 1.74 0.77 |
+| 64 | f32 | 4 | 300.6 | 266.8 | 0.89 | 2.50 1.74 0.77 |
+
+With two processes openlb-rs is now ahead; with four processes on two cores it is still behind. A measurement on a machine with many cores is still missing.
 
 ## V1: planes of a large flow
 
