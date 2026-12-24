@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | v1.2 — Phases 0 to 2 implemented; corrected by what the implementation measured (supersedes v1.1) |
-| **Date** | 2026-12-22 |
+| **Status** | v1.2 — Phases 0 to 5 implemented, 6 to 8 in part (Section 13.1); corrected by what the implementation measured (supersedes v1.1) |
+| **Date** | 2026-12-24 |
 | **Owner** | Gaussian R&D Team (Gaussian.id) |
 | **Upstream baseline** | OpenLB `1.9r0`: head of `gitlab.com/openlb/release` at commit `11b5b76e` (2026-12-07), GPL-2.0-or-later, vendored in `vendors/openlb`. This head is newer than the archived release 1.9.0 (Zenodo 10.5281/zenodo.17899765, December 2025) and already contains the SYCL platform |
 | **Companion documents** | `paper/openlb-rs.pdf` (design rationale with proofs), `CLAUDE.md` (development rules), `proofs/verify_propositions.py` (machine checks) |
@@ -12,7 +12,7 @@
 
 **Evidence labels.** `[S]` verified in the vendored source tree; `[P]` proved in the paper and machine-checked; `[L]` taken from peer-reviewed literature (cited in the paper); `[E]` engineering estimate that must be measured before it is relied on. A requirement resting only on `[E]` is a target, not a fact.
 
-**What changed.** Building Phases 0 to 2 against the running oracle showed where v1.0 was wrong or incomplete. The findings are listed in Section 3.1 with the section each one changed. The roadmap (Section 13) now has checkable exit criteria and work packets, and the development process is described in `docs/agents.md`.
+**What changed.** Building the phases against the running oracle showed where v1.0 was wrong or incomplete. The findings are listed in Section 3.1 with the section each one changed. The roadmap (Section 13) now has checkable exit criteria and work packets, and the development process is described in `docs/agents.md`.
 
 **What changed from draft v0.1.** The draft was written without access to the source. It has been checked against the clone and corrected: the module inventory is now measured (Section 1.2); the source tree paths were wrong in several places (`src/descriptor/`, not `src/dynamics/latticeDescriptors.h`; `tinyxml2`, not `tinyxml`); SYCL is a first-class platform in the tree, not a future item; sparse tile storage, FSI, UQ, structural mechanics and two refinement schemes exist upstream and were missing; the licence consequence of Apache-2.0 dependencies was missing; frontends, visualisation, the Smiley Core integration and the two target industries were not specified; and no decision carried a proof.
 

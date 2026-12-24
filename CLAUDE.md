@@ -6,7 +6,7 @@ openlb-rs is a Rust port of the OpenLB lattice Boltzmann framework, maintained b
 
 | Path | Content | Rule |
 |---|---|---|
-| `SPECS.md` | technical specification v1.1 | change it in the same commit as any behaviour it describes |
+| `SPECS.md` | technical specification v1.2 | change it in the same commit as any behaviour it describes |
 | `crates/olb-*` | the workspace (layers L0–L5, `SPECS.md` §4) | a crate depends only on its own layer or below |
 | `xtask/`, `oracle/` | automation; C++ programs that record golden data from OpenLB | recorders use unmodified OpenLB |
 | `docs/` | agent strategy, benchmarks | every number names its command |
@@ -74,7 +74,7 @@ The skill `/port-unit` and the roles in `.claude/agents/` follow these steps; `d
 
 ## Current state
 
-Phases 0 to 5 are implemented. Phases 6 and 7 are implemented except for what `SPECS.md` §13.8 and §13.10 list as open; nothing has run on a cluster. The CPU comes first: GPU work is a separate track (§13.9) that needs hardware, and nothing in it counts as done before it has run on a device. Before touching the time step or a boundary, read the findings in `SPECS.md` §3.1, above all F3 to F8 (exchange, operator order, initial state), F20 (inlining in SIMD code) and F11 (upstream's forced TRT is wrong; `Guo<Trt>` reproduces it, `ForcedTrt` is correct).
+Phases 0 to 5 are implemented. Phases 6 and 7 are implemented except for what `SPECS.md` §13.8 and §13.10 list as open; nothing has run on a cluster. Phase 8 is begun (StableHLO output, §13.11; not run on a TPU). The graphical frontend (§13.12) has passed its phases U0 to U6; what is not verified is in `docs/gui/SPECS-GUI.md` §13. The CPU comes first: GPU work is a separate track (§13.9) that needs hardware, and nothing in it counts as done before it has run on a device. Before touching the time step or a boundary, read the findings in `SPECS.md` §3.1, above all F3 to F8 (exchange, operator order, initial state), F20 (inlining in SIMD code) and F11 (upstream's forced TRT is wrong; `Guo<Trt>` reproduces it, `ForcedTrt` is correct).
 
 - `Order::Upstream` exists for bitwise comparison with OpenLB. Everything else uses `Order::Deterministic`.
 - A new collision model needs its plain form in `collision.rs`, a fast form in `fast.rs` with the equality test in `tests/properties.rs`, and an entry in `for_each_model!` of `olb-codegen`. The kernels follow from that.

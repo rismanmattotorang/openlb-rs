@@ -1,48 +1,139 @@
 <div align="center">
 
-<img src="apps/gui/brand/icon-128.png" alt="Logo: the nine velocities of a lattice in a moving fluid" width="112">
-
-# openlb-rs
-
-### Fluid simulation that proves what it computed.
-
-A Rust lattice Boltzmann engine, checked bit by bit against [OpenLB](https://www.openlb.net),
-the established open-source C++ framework.
+<img src="docs/assets/banner.svg" alt="openlb-rs: fluid simulation that proves what it computed. A Rust lattice Boltzmann engine, checked bit by bit against OpenLB." width="100%">
 
 [![ci](https://github.com/rismanmattotorang/openlb-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/rismanmattotorang/openlb-rs/actions/workflows/ci.yml)
-![licence](https://img.shields.io/badge/licence-GPL--3.0--or--later-blue)
-![rust](https://img.shields.io/badge/rust-stable%201.100-orange)
-![phase](https://img.shields.io/badge/phase-5%20of%208%20built-2ea44f)
+![licence](https://img.shields.io/badge/licence-GPL--3.0--or--later-0b6b6b)
+![rust](https://img.shields.io/badge/rust-stable%201.100-0b6b6b)
+![status](https://img.shields.io/badge/status-pre--release%200.1-0b6b6b)
 
-[Quick start](#quick-start) · [Evidence](#evidence) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Specification](SPECS.md) · [Paper](paper/openlb-rs.pdf)
-
-**A [Gaussian](https://gaussian.id) deep-tech project**
+**[Quick start](#quick-start)** · [Platform](#the-platform) · [Evidence](#evidence) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Specification](SPECS.md) · [Paper](paper/openlb-rs.pdf)
 
 </div>
+
+<br>
+
+Simulation decides how a stent is shaped, how a cream is mixed and how a building is ventilated. AI agents can now write numerical code and run simulations by themselves. **Without a way to check them, they produce wrong answers faster.**
+
+openlb-rs makes correctness a test, not an opinion. It records what [OpenLB](https://www.openlb.net), the established open-source C++ framework, computes, down to the last bit, and accepts new code only when it reproduces the record.
+
+<table>
+<tr>
+<td width="25%" align="center" valign="top"><h2>44</h2><sub>flow set-ups equal to OpenLB, bit for bit</sub></td>
+<td width="25%" align="center" valign="top"><h2>1.03–1.29×</h2><sub>OpenLB’s SIMD speed, one core, fast kernels</sub></td>
+<td width="25%" align="center" valign="top"><h2>13 / 13</h2><sub>design propositions pass their machine checks</sub></td>
+<td width="25%" align="center" valign="top"><h2>3</h2><sub>errors found in the reference, and corrected</sub></td>
+</tr>
+</table>
+
+<p align="center"><sub>Each number is backed by a command under <a href="#evidence">Evidence</a>. Speed: 64³ and 128³ cells on one processor, <a href="docs/benchmarks.md">method and tables</a>.</sub></p>
+
+## Why openlb-rs
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+### Verifiable
+
+Every model is replayed against OpenLB, then checked against theory and published data. Conservation is also tested in exact fractions.
+
+</td>
+<td width="33%" valign="top">
+
+### Reproducible
+
+Change threads, blocks or processes, or stop and resume: the result has the same bits.
+
+</td>
+<td width="33%" valign="top">
+
+### Safe by construction
+
+`unsafe` code lives in two small crates of 30. Kernels cannot branch on data. Physical units are types.
+
+</td>
+</tr>
+<tr>
+<td width="33%" valign="top">
+
+### Fast
+
+Kernels are written by the build from one formula, and AVX2, AVX-512 or NEON is chosen at start. AVX-512 has not been run yet.
+
+</td>
+<td width="33%" valign="top">
+
+### Agent-ready
+
+An agent plans, checks, runs and judges simulations through a fixed set of tools, within a budget, with every call logged.
+
+</td>
+<td width="33%" valign="top">
+
+### Honest about limits
+
+What is not built or not verified is written down, next to what is. Read [what we do not claim](#what-we-do-not-claim).
+
+</td>
+</tr>
+</table>
+
+## How trust is built
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/proof-dark.svg">
+  <img src="docs/assets/proof-light.svg" alt="Five steps: unmodified OpenLB records golden data; a replay test is written; then the Rust code; the gate compares every bit and checks the physics against theory. A difference sends the code back." width="100%">
+</picture>
+
+This method has already paid off. It found three mistakes in OpenLB: its TRT collision with body force makes a standard channel flow 18 % too slow, its TRT collision for heat diffuses at the wrong rate, and its walls of fixed temperature are wrong at some 3-D edges. openlb-rs ships corrected operators and keeps the originals for comparison ([findings F11, F26 and F27](SPECS.md#31-findings-from-the-implementation)).
+
+## The platform
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/platform-dark.svg">
+  <img src="docs/assets/platform-light.svg" alt="The command line, desktop and browser app, Studio, terminal view and AI agents sit above the control plane olb serve. A case file becomes geometry, is solved by the time step and yields results. One source per collision model serves floating point, exact rationals, CPU kernels and GPU shaders." width="100%">
+</picture>
 
 ![Vortices behind a cylinder at Re = 100, computed with openlb-rs](docs/cylinder.png)
 
 <p align="center"><sub>Vortex shedding behind a cylinder at Re = 100, computed by <code>olb run cases/cylinder2d_unsteady.toml</code>. Colour: vorticity.</sub></p>
 
-## The problem
+## Where it applies
 
-Simulation decides how a stent is shaped, how a cream is mixed and how a building is ventilated. The software behind those decisions is powerful, but hard to verify, hard to automate and hard to change without breaking something nobody notices.
+<table>
+<tr>
+<td width="33%" valign="top">
 
-AI makes this urgent. Agents can now write numerical code and run simulations by themselves. Without a way to check them, they produce wrong answers faster.
+### Healthcare
 
-## Our answer
+Blood rheology, vessels from STL or medical scans, wall shear stress, particle deposition.
 
-**Make correctness a test, not an opinion.** openlb-rs records what OpenLB computes, down to the last bit, and accepts new code only when it reproduces the record. Then it checks the physics against theory and published experiments, independently of OpenLB.
+[Blood between plates →](cases/blood_channel2d.toml)
 
-| | |
-|---|---|
-| **Verifiable** | 44 complete flow set-ups in 2-D and 3-D match OpenLB bitwise, step by step, down to the force on a curved body. |
-| **Fast** | 1.03 to 1.29 times the speed of OpenLB's own SIMD build on one CPU core at 64³ and 128³ cells, measured side by side ([how](docs/benchmarks.md)). |
-| **Reproducible** | Change the number of threads or blocks, or stop and resume: the result has the same bits. |
-| **Safe** | `unsafe` code lives in two small crates of 28, every block with its reason. Kernels cannot branch on data. Physical units are types. |
-| **Ready for agents** | An agent can plan, check, run and judge a simulation through eleven tools, within a budget and with a log of every call. For changes to the code, one command, `cargo xtask gate`, decides whether they are correct. |
+</td>
+<td width="33%" valign="top">
 
-This method has already paid off. It found three mistakes in OpenLB: its TRT collision with body force makes a standard channel flow 18 % too slow, its TRT collision for heat diffuses at the wrong rate, and its walls of fixed temperature are wrong at some 3-D edges. openlb-rs ships corrected operators and keeps the originals for comparison ([findings F11, F26 and F27](SPECS.md#31-findings-from-the-implementation)).
+### Cosmetics and materials
+
+Creams and gels, rheometer fits, stirred tanks, drops, permeation through a model of the skin.
+
+[Cream in a filling pipe →](cases/cream_pipe3d.toml)
+
+</td>
+<td width="33%" valign="top">
+
+### Engineering and AI
+
+Drag and lift, heat, free surfaces, uncertainty, gradients, and data sets to train flow models.
+
+[All example cases →](cases)
+
+</td>
+</tr>
+</table>
+
+<sub>Results are for research use, not for clinical decisions.</sub>
 
 ## Quick start
 
@@ -92,7 +183,9 @@ Optional extras: `curved = true` places the wall of a round obstacle where the s
 
 More in [`cases/`](cases): channels with exact solutions, a cylinder with drag, lift and vortex shedding, a backward-facing step, a 3-D cavity, and flow around a sphere with a turbulence model.
 
-### Blood, creams, heat and scans
+<details>
+<summary><b>Physics you can switch on: blood, creams, heat, scans, particles and more</b></summary>
+<br>
 
 - `[rheology]` gives the fluid a viscosity law: Carreau–Yasuda, Casson, power law or Herschel–Bulkley. `olb fit curve.csv` turns a rheometer curve into that section.
 - `[heat]` adds temperature, walls that are kept warm or cold, inlets with a temperature, and buoyancy.
@@ -107,7 +200,11 @@ More in [`cases/`](cases): channels with exact solutions, a cylinder with drag, 
 
 Examples: [blood between plates](cases/blood_channel2d.toml), [cream in a filling pipe](cases/cream_pipe3d.toml), [a heated cavity](cases/natural_convection2d.toml), [a channel that cools the fluid](cases/heated_channel2d.toml), [a sloshing liquid](cases/sloshing2d.toml), [particles that settle](cases/deposition2d.toml), [a sinking disc](cases/sinking_disc2d.toml), [a drop of a second fluid](cases/drop2d.toml). As a library, openlb-rs also offers indices of the wall shear stress, pulsating flow, and permeation through a brick-and-mortar model of the skin.
 
-### Desktop and browser
+</details>
+
+<details>
+<summary><b>Desktop and browser app</b></summary>
+<br>
 
 ```bash
 (cd apps/gui && cargo run --release -p olb-gui -- --cases ../../cases)
@@ -115,7 +212,11 @@ Examples: [blood between plates](cases/blood_channel2d.toml), [cream in a fillin
 
 One program in Rust for both: set up a case by form or text, see its cells before the start, load an STL surface, watch the flow as a plane, a volume, an isosurface or streamlines, compare runs, and write a report. The [guide](docs/gui/guide.md) shows how, also for the browser.
 
-### Studio, terminal and agents
+</details>
+
+<details>
+<summary><b>Studio, terminal view and AI agents</b></summary>
+<br>
 
 ```bash
 (cd apps/studio && npm ci && npm run build)     # needs Node.js 22 or later
@@ -132,7 +233,11 @@ Open <http://127.0.0.1:8800>: write or choose a case, check it, run it, watch th
     "args": ["mcp", "--cases", "/path/to/openlb-rs/cases", "--data", "/path/to/runs"] } } }
 ```
 
-### Learning from simulations, safely
+</details>
+
+<details>
+<summary><b>Learning from simulations, safely</b></summary>
+<br>
 
 ```bash
 ./target/release/olb dataset cases/datasets/cavity.toml -o cavities   # ten small cavities, with checksums
@@ -146,9 +251,22 @@ A prediction never replaces the solver. It is made admissible, tried for 200 ste
 
 As libraries, `olb-ad` gives gradients of a simulation and `olb-opt` uses them to find a force or a viscosity from a measured flow.
 
+</details>
+
 ## Evidence
 
-Every line below comes from a command you can run.
+Every claim comes with a command you can run.
+
+| Claim | Result |
+|---|---|
+| Collision models and whole time steps equal OpenLB | bitwise, f64, with OpenLB's own order of boundary operations |
+| Cavity at Re = 100 | 0.54 % from published data at 128 cells |
+| Vortex shedding at Re = 100 | Strouhal number 0.301 (reference 0.302) |
+| Threads, blocks, restart and processes | same bits |
+
+<details>
+<summary><b>The full table, with the command behind every line</b></summary>
+<br>
 
 | Claim | Result | Command |
 |---|---|---|
@@ -190,33 +308,24 @@ Every line below comes from a command you can run.
 
 **What the bitwise match covers.** It is measured with OpenLB's own order of boundary operations, which depends on the C++ compiler. Cases run with an order that does not depend on the number of blocks. It equals OpenLB bitwise in simple geometries and can differ slightly where 3-D edges or pressure openings interact.
 
+</details>
+
 ![Cavity flow compared with published data](docs/cavity.png)
 
 <p align="center"><sub>Lid-driven cavity at Re = 100, <code>olb run cases/cavity2d.toml</code>. Points: Ghia, Ghia and Shin (1982).</sub></p>
 
-**What we do not claim.** The learned models are small and were tested on two-dimensional cavities. The learned turbulence closure copies a classical one, to show the guard, and is 40 times slower. No real language model has driven openlb-rs yet; the tests use scripts. The speed was compared on one processor, one core and one collision model, with the fast kernels, which round differently from OpenLB. The exact kernels, which are the default and carry the bitwise guarantee, reached 0.98 to 1.17 times OpenLB SIMD. There is no GPU support yet. `olb run --mpi` uses several processes, but nobody has run it on a cluster yet. Refined grids and free surfaces work in the library, on one process, and not in case files. On voxelised curved walls the wall shear stress is right on average and up to a third off at single points. Results are for research use, not for clinical decisions.
+### What we do not claim
+
+The learned models are small and were tested on two-dimensional cavities. The learned turbulence closure copies a classical one, to show the guard, and is 40 times slower. No real language model has driven openlb-rs yet; the tests use scripts. The speed was compared on one processor, one core and one collision model, with the fast kernels, which round differently from OpenLB. The exact kernels, which are the default and carry the bitwise guarantee, reached 0.98 to 1.17 times OpenLB SIMD. There is no GPU support yet. `olb run --mpi` uses several processes, but nobody has run it on a cluster yet. Refined grids and free surfaces run on one process; a case file can ask for one finer box of one level, and for a free surface without openings, heat or restart. On voxelised curved walls the wall shear stress is right on average and up to a third off at single points. Results are for research use, not for clinical decisions.
 
 ## How it works
-
-```
-  case.toml ─► olb-case ─► olb-geometry ─► olb-lattice ─► olb-io ─► ParaView
-               check units  materials,     collide,        images,
-               and limits   wall normals   stream,         checkpoints
-                                           exchange
-                                  ▲
-                     olb-dynamics │ olb-boundary
-                     one source for f64, f32, exact
-                     rationals and kernel tracing
-```
 
 - **One kernel source, four meanings.** The same collision code runs in f64 and f32, proves conservation in exact fractions, and is traced into a program that openlb-rs turns into optimised CPU kernels when it is built, and into GPU shaders. The shaders are validated and their arithmetic is tested, but they have not run on a GPU yet.
 - **Kernels written by the build.** For the standard 3-D collision the generator needs 175 operations per cell where the formula as written has 584 and OpenLB's own generated kernel has 267. AVX2, AVX-512 or NEON is chosen when the program starts.
 - **Streaming without moving data.** Propagation rotates an index per population. Memory is mapped twice in a row, so that every row of cells stays in one piece.
 - **Layers that hold.** A crate may use only its own layer or below. The gate enforces it.
 
-## Built with agents, checked by an oracle
-
-The repository contains its own development system: [roles](.claude/agents), [procedures](.claude/skills) and the [strategy](docs/agents.md) behind them. An agent receives a small packet, records the reference data, writes the failing test and implements until the bits match. A second agent reviews without seeing the first one's reasoning. People decide on physics, tolerances and gates.
+The repository also contains its own development system: [roles](.claude/agents), [procedures](.claude/skills) and the [strategy](docs/agents.md) behind them. A second agent reviews a change without seeing the first one's reasoning. People decide on physics, tolerances and gates.
 
 ```bash
 cargo xtask gate --quick     # format, layers, lints, tests
@@ -257,4 +366,12 @@ Start with [CLAUDE.md](CLAUDE.md), which holds the rules for people and agents a
 
 GPL-3.0-or-later. openlb-rs is a derivative work of [OpenLB](https://www.openlb.net) 1.9 (GPL-2.0-or-later), developed by the OpenLB team; ported files keep the upstream copyright notices. openlb-rs is an independent project and is not endorsed by the OpenLB team. Please cite OpenLB when you publish results obtained with this port.
 
-<div align="center"><sub>Built by the <a href="https://gaussian.id">Gaussian</a> R&D Team.</sub></div>
+---
+
+<div align="center">
+
+<img src="apps/gui/brand/icon-128.png" alt="openlb-rs logo" width="56">
+
+**openlb-rs** is a [Gaussian](https://gaussian.id) deep-tech project, built by the Gaussian R&D Team.
+
+</div>
