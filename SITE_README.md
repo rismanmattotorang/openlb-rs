@@ -15,7 +15,7 @@ The folder `site/` is the website of openlb-rs, published at <https://rismanmatt
 
 ## Turn it on, once
 
-In the repository on GitHub: **Settings → Pages → Build and deployment → Source: GitHub Actions**. Without it the workflow runs, but its deploy job fails and nothing is published. Afterwards start the workflow `pages` again under **Actions**, or push.
+In the repository on GitHub: **Settings → Pages → Build and deployment → Source: GitHub Actions**. Until then the workflow `pages` stops at the step `configure-pages` with "Not Found", and nothing is published. Afterwards start the workflow `pages` again under **Actions**, or push.
 
 ## Preview
 
