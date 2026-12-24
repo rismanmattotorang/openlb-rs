@@ -80,6 +80,7 @@ pub(crate) fn report(r: &Report) -> Value {
             "share": f.share,
         })),
         "wall_shear": r.wall_shear,
+        "wall_shear_beside": r.wall_shear_beside,
         "seconds": r.elapsed.as_secs_f64(),
         "mlups": r.mlups,
         "files": files.collect::<Vec<_>>(),

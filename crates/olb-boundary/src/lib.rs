@@ -15,7 +15,7 @@ mod finite_difference;
 mod scalar;
 
 pub use finite_difference::FiniteDifference;
-pub use scalar::set_fixed_value;
+pub use scalar::{set_fixed_value, set_outflow};
 
 pub use bouzidi::{Bouzidi, Fallback};
 use olb_cell::{CellStatistic, LocalCell, Params};

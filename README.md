@@ -95,7 +95,7 @@ More in [`cases/`](cases): channels with exact solutions, a cylinder with drag, 
 ### Blood, creams, heat and scans
 
 - `[rheology]` gives the fluid a viscosity law: Carreau–Yasuda, Casson, power law or Herschel–Bulkley. `olb fit curve.csv` turns a rheometer curve into that section.
-- `[heat]` adds temperature, walls that are kept warm or cold, and buoyancy.
+- `[heat]` adds temperature, walls that are kept warm or cold, inlets with a temperature, and buoyancy.
 - `[vessel]` makes a pipe, an STL body or a labelled NIfTI scan the space in which the fluid flows.
 - `[liquid]` fills a part of the domain with a liquid that has a free surface; gravity is `physics.acceleration`.
 - `[refine]` gives a box a grid twice as fine, for example around a body.
@@ -105,7 +105,7 @@ More in [`cases/`](cases): channels with exact solutions, a cylinder with drag, 
 - `[uncertainty]` names inputs that are not known exactly; `olb uq case.toml` shows how much the results vary with them.
 - `series = true` writes a time series in the Zarr format, which Python reads directly.
 
-Examples: [blood between plates](cases/blood_channel2d.toml), [cream in a filling pipe](cases/cream_pipe3d.toml), [a heated cavity](cases/natural_convection2d.toml), [a sloshing liquid](cases/sloshing2d.toml), [particles that settle](cases/deposition2d.toml), [a sinking disc](cases/sinking_disc2d.toml), [a drop of a second fluid](cases/drop2d.toml). As a library, openlb-rs also offers indices of the wall shear stress, pulsating flow, and permeation through a brick-and-mortar model of the skin.
+Examples: [blood between plates](cases/blood_channel2d.toml), [cream in a filling pipe](cases/cream_pipe3d.toml), [a heated cavity](cases/natural_convection2d.toml), [a channel that cools the fluid](cases/heated_channel2d.toml), [a sloshing liquid](cases/sloshing2d.toml), [particles that settle](cases/deposition2d.toml), [a sinking disc](cases/sinking_disc2d.toml), [a drop of a second fluid](cases/drop2d.toml). As a library, openlb-rs also offers indices of the wall shear stress, pulsating flow, and permeation through a brick-and-mortar model of the skin.
 
 ### Desktop and browser
 
@@ -166,6 +166,7 @@ Every line below comes from a command you can run.
 | Blood between plates | 0.2 % from the exact Casson profile on 40 cells | `olb run cases/blood_channel2d.toml` |
 | Cream in a pipe, with its rigid plug | 1.0 % from the exact Herschel–Bulkley profile on 40 cells | `olb run cases/cream_pipe3d.toml` |
 | Heated cavity at Ra = 10⁴ | velocities and Nusselt number within 0.8 % of published values | `olb run cases/natural_convection2d.toml` |
+| Warm fluid between cooler plates (Graetz problem) | decay rate 0.2968 per plate distance; exact 0.29891 | `olb run cases/heated_channel2d.toml` |
 | Nozzle of the FDA's benchmark at Re = 500 | peak velocity 0.757 m/s (published simulation 0.76); flow rate within 3 % in every section | `cargo xtask gate`, `cases/nozzle3d.toml` |
 | Stirred tank | power number 10 to 12 % below Nagata's correlation | `cargo xtask gate` |
 | Drops at a T-junction | area within 11 % of Garstecki's law at two flow ratios; 15 % of a drop dissolves on the way | `cargo xtask gate` |

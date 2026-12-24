@@ -574,6 +574,9 @@ pub(crate) struct Opening {
     pub velocity: Option<[f64; 3]>,
     /// Gauge pressure, Pa.
     pub pressure: Option<f64>,
+    /// Temperature of the fluid that comes in, K. Without it the heat leaves through the
+    /// opening. Only with `[heat]`.
+    pub temperature: Option<f64>,
     #[serde(default)]
     pub profile: Profile,
     #[serde(default = "interpolated")]

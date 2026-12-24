@@ -143,6 +143,9 @@ pub struct Report {
     /// Mean and largest shear stress on the wall of the vessel, Pa. Only runs in one process
     /// measure it. With the Smagorinsky model the eddy viscosity is missing from it.
     pub wall_shear: Option<[f64; 2]>,
+    /// The same as OpenLB's functor measures it, and lower: for every wall cell the stress
+    /// in the fluid cell beside it, without the step to the wall.
+    pub wall_shear_beside: Option<[f64; 2]>,
     /// The two fluids at the end.
     pub fluids: Option<crate::FluidsReport>,
     /// The bodies at the end.
@@ -187,14 +190,14 @@ struct Series {
 /// Temperature of all cells in lattice units, where the walls span at most one unit.
 fn lattice_temperature<R: Float, H: Descriptor>(s: &Setup, t: &Warmth<R, H>) -> Vec<f64> {
     let cells = s.geometry.grid().iter();
-    cells.map(|r| t.view.rho_u(r).0.to_f64()).collect()
+    cells.map(|r| t.at(r)).collect()
 }
 
 /// Temperature of all cells in K.
 fn temperature<R: Float, H: Descriptor>(s: &Setup, t: &Warmth<R, H>) -> Vec<f32> {
     let cells = s.geometry.grid().iter();
     // insulated walls store no temperature; the neutral one hides them
-    let at = |r| t.scale.kelvin(t.view.rho_u(r).0.to_f64()) as f32;
+    let at = |r| t.scale.kelvin(t.at(r)) as f32;
     cells.map(at).collect()
 }
 
@@ -325,6 +328,7 @@ impl Case {
         &self,
         s: &Setup,
         lattice: &SuperLattice<R, D>,
+        beside: bool,
     ) -> Option<[f64; 2]> {
         self.vessel.as_ref()?;
         if s.processes.size() > 1 {
@@ -332,7 +336,12 @@ impl Case {
         }
         let (g, c) = (&s.geometry, &s.converter);
         // between a cell and the wall lies half a cell, on average also for curved walls
-        let wall = olb_functors::WallShear::new(g, self.vessel_material(), FLUID, 0.5);
+        let material = self.vessel_material();
+        let wall = if beside {
+            olb_functors::WallShear::beside(g, material, FLUID)
+        } else {
+            olb_functors::WallShear::new(g, material, FLUID, 0.5)
+        };
         let stress = wall.stress(lattice, |r| g.get(r) == FLUID, c.omega());
         let unit = c.conversion_pressure().si();
         let size = |t: &[f64; 3]| unit * t.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -482,7 +491,8 @@ impl Case {
             if let Some(t) = &mut heat {
                 olb_io::load(&mut t.lattice, context.fingerprint, &mut file)?;
                 // force and velocity follow from the two states, as at the end of a step
-                t.coupling.apply(&mut lattice, &mut t.lattice)?;
+                t.coupling
+                    .apply_with_mass_flux(&mut lattice, &mut t.lattice)?;
             }
         }
         let (every, last_change) = self.ramp(&s.converter);
@@ -567,7 +577,8 @@ impl Case {
             }
             if let Some(t) = &mut heat {
                 t.lattice.step();
-                t.coupling.apply(&mut lattice, &mut t.lattice)?;
+                t.coupling
+                    .apply_with_mass_flux(&mut lattice, &mut t.lattice)?;
             }
             if !report {
                 continue;
@@ -677,7 +688,8 @@ impl Case {
                 .map(|now| self.force(&s.converter, now, &history, first.max(last_change))),
             reattachment: flow.and_then(|f| self.reattachment(&s, f)),
             particles: swarm.as_ref().map(|w| self.particle_report(w)),
-            wall_shear: self.wall_shear(&s, &lattice),
+            wall_shear: self.wall_shear(&s, &lattice, false),
+            wall_shear_beside: self.wall_shear(&s, &lattice, true),
             fluids: phases.as_ref().map(|p| self.fluids_report(&s, p)),
             bodies: solids
                 .as_ref()

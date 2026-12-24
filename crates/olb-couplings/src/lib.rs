@@ -46,4 +46,22 @@ impl<R: Float> Boussinesq<R> {
             heat.set_velocity(flow.rho_u().1);
         })
     }
+
+    /// The same, but the temperature is carried by the mass flux `ρu` instead of the
+    /// velocity. In a steady flow the mass flux has no divergence; the velocity has one
+    /// wherever the density changes, for example along a channel with a pressure drop, and
+    /// the transport equation turns that into a source of heat proportional to the
+    /// temperature in lattice units (finding F46).
+    pub fn apply_with_mass_flux<F: Descriptor, T: Descriptor>(
+        &self,
+        flow: &mut SuperLattice<R, F>,
+        heat: &mut SuperLattice<R, T>,
+    ) -> Result<(), LatticeError> {
+        couple(flow, heat, |flow, heat| {
+            let difference = heat.rho_u().0 - self.reference;
+            flow.set_force(self.buoyancy.map(|b| b * difference));
+            let (rho, u) = flow.rho_u();
+            heat.set_velocity(u.map(|u| rho * u));
+        })
+    }
 }

@@ -95,6 +95,7 @@ fn branches(curved: bool, theirs: [(f64, [f64; 2]); 3], share: f64) -> Option<Re
         "wall shear stress, mean and largest: {:?} Pa",
         report.wall_shear
     );
+    println!("beside the wall: {:?} Pa", report.wall_shear_beside);
     let [nx, ny, nz] = frames[0].size;
     let flow = |f: &Frame, y: usize| {
         let mut q = [0.0; 2];
@@ -149,6 +150,13 @@ fn blood_divides_alike_between_stair_step_walls() {
     let [mean, top] = report.wall_shear.unwrap();
     assert!(
         (0.95..1.2).contains(&mean) && (5.0..7.0).contains(&top),
+        "{mean} {top}"
+    );
+    // Measured as upstream does, per wall cell and without the step to the wall: 0.774 and
+    // 4.54 Pa. The rest of the difference is not separated.
+    let [mean, top] = report.wall_shear_beside.unwrap();
+    assert!(
+        (0.68..0.85).contains(&mean) && (4.0..5.0).contains(&top),
         "{mean} {top}"
     );
 }

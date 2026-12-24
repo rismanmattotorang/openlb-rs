@@ -2,9 +2,9 @@
 //! What the fluid is made of: its viscosity law and its temperature.
 
 use crate::model::{Case, Face, Heat, Method, Rheology, Transport};
-use crate::preflight::{FLUID, Setup, WALL};
+use crate::preflight::{FIRST_OPENING, FLUID, Setup, WALL};
 use crate::{CaseError, invalid};
-use olb_boundary::set_fixed_value;
+use olb_boundary::{set_fixed_value, set_outflow};
 use olb_cell::Params;
 use olb_core::units::Acceleration;
 use olb_core::{Float, UnitConverter};
@@ -14,6 +14,7 @@ use olb_dynamics::Viscosity;
 use olb_dynamics::advection_diffusion::{self, first_order_all};
 use olb_geometry::SuperGeometry;
 use olb_lattice::{BulkKernels, DynamicsId, Order, SuperLattice, View};
+use std::collections::HashMap;
 
 /// A lattice for the flow and the one that carries its temperature.
 pub(crate) trait Scheme<R: Float>: BulkKernels<R> {
@@ -112,11 +113,10 @@ impl Scale {
 }
 
 impl Heat {
-    pub fn scale(&self) -> Scale {
-        let far = self
-            .wall
-            .iter()
-            .map(|w| (w.temperature - self.initial).abs());
+    /// `inflow` holds the temperatures of what comes in through openings.
+    pub fn scale(&self, inflow: impl Iterator<Item = f64>) -> Scale {
+        let walls = self.wall.iter().map(|w| w.temperature);
+        let far = walls.chain(inflow).map(|t| (t - self.initial).abs());
         let far = far.fold(0.0, f64::max);
         Scale {
             zero: self.initial,
@@ -153,19 +153,35 @@ pub(crate) struct Thermal<R: Float, H: Descriptor> {
     pub lattice: SuperLattice<R, H>,
     pub coupling: Boussinesq<R>,
     pub scale: Scale,
+    /// Cells through which heat leaves, with the fluid cell before each: such a cell holds no
+    /// temperature of its own and shows that of the fluid.
+    pub outlets: HashMap<[i32; 3], [i32; 3]>,
 }
 
 /// The temperature of the whole grid, where it is measured.
 pub(crate) struct Warmth<'a, R: Float, H: Descriptor> {
     pub view: View<'a, R, H>,
     pub scale: Scale,
+    outlets: &'a HashMap<[i32; 3], [i32; 3]>,
+}
+
+impl<R: Float, H: Descriptor> Warmth<'_, R, H> {
+    /// Temperature of a cell in lattice units.
+    pub fn at(&self, r: [i32; 3]) -> f64 {
+        let r = self.outlets.get(&r).copied().unwrap_or(r);
+        self.view.rho_u(r).0.to_f64()
+    }
 }
 
 impl<R: Float, H: Descriptor> Thermal<R, H> {
     /// All processes must call it; only the first one gets the temperature.
     pub fn view(&self) -> Option<Warmth<'_, R, H>> {
         let (view, scale) = (self.lattice.view()?, self.scale);
-        Some(Warmth { view, scale })
+        Some(Warmth {
+            view,
+            scale,
+            outlets: &self.outlets,
+        })
     }
 }
 
@@ -295,10 +311,28 @@ impl Case {
             return invalid("heat: cannot be combined with physics.acceleration");
         }
         let curved = self.obstacle.iter().any(|o| o.curved());
-        if !self.opening.is_empty() || curved || self.vessel.is_some() {
+        if curved || self.vessel.is_some() {
             return invalid(
-                "heat: openings, curved obstacles and vessels are not supported yet; other obstacles are insulated",
+                "heat: curved obstacles and vessels are not supported yet; other obstacles are insulated",
             );
+        }
+        for (k, o) in self.opening.iter().enumerate() {
+            match (o.velocity, o.temperature) {
+                (Some(_), None) => {
+                    return invalid(format!(
+                        "opening {k}: with heat, an opening with a velocity needs a temperature"
+                    ));
+                }
+                (_, Some(t)) if !t.is_finite() => {
+                    return invalid(format!("opening {k}: its temperature is not a number"));
+                }
+                _ => {}
+            }
+            if h.wall.iter().any(|w| w.face == o.face) {
+                return invalid(format!(
+                    "opening {k}: its face has a wall temperature too; give the opening a temperature instead"
+                ));
+            }
         }
         if !h.wall.is_empty() && self.domain.walls == Method::BounceBack {
             return invalid(
@@ -334,7 +368,8 @@ impl Case {
         let Some(h) = &self.heat else {
             return Ok(None);
         };
-        let (c, scale) = (&s.converter, h.scale());
+        let inflow = self.opening.iter().filter_map(|o| o.temperature);
+        let (c, scale) = (&s.converter, h.scale(inflow));
         let real = R::from_f64;
         let tau = h.relaxation_time(c, H::inv_cs2::<f64>());
         let mut params = Params::new(real(1.0 / tau));
@@ -349,7 +384,8 @@ impl Case {
         // the first wall in the list owns the corners that it shares with others
         let grid = s.geometry.grid();
         let size = grid.size();
-        const FIRST: u16 = 3;
+        // beyond the materials of openings and obstacles
+        const FIRST: u16 = 60_000;
         let on = |r: [i32; 3]| {
             h.wall.iter().position(|w| {
                 let a = w.face.axis();
@@ -377,6 +413,23 @@ impl Case {
             let value = real(scale.lattice(w.temperature));
             lattice.define_density(|r| (g.get(r) == material).then_some(value));
         }
+        let mut outlets = HashMap::new();
+        for (k, o) in self.opening.iter().enumerate() {
+            let material = FIRST_OPENING + k as u16;
+            if let Some(t) = o.temperature {
+                set_fixed_value(&mut lattice, &g, material)?;
+                let value = real(scale.lattice(t));
+                lattice.define_density(|r| (g.get(r) == material).then_some(value));
+            } else {
+                set_outflow(&mut lattice, &g, material)?;
+                for r in grid.iter().filter(|&r| g.get(r) == material) {
+                    let normal = g.normal(r).1;
+                    if normal != [0; 3] {
+                        outlets.insert(r, std::array::from_fn(|d| r[d] - i32::from(normal[d])));
+                    }
+                }
+            }
+        }
         lattice.define_velocity(|_| Some([R::zero(); 3]));
         lattice.define_populations(|_| first_order_all::<R, H>(R::one(), &[R::zero(); 3]));
         lattice.initialize();
@@ -392,6 +445,7 @@ impl Case {
                 reference: R::one(),
             },
             scale,
+            outlets,
         }))
     }
 
@@ -408,7 +462,7 @@ impl Case {
         // the same holds along z; a bounce-back cell itself has no temperature
         let [_, ny, nz] = s.geometry.grid().size().map(|n| n as i32);
         let rows = |n: i32| if n > 1 { 1..n - 1 } else { 0..1 };
-        let at = |x: i32, y: i32, z: i32| t.scale.kelvin(t.view.rho_u([x, y, z]).0.to_f64());
+        let at = |x: i32, y: i32, z: i32| t.scale.kelvin(t.at([x, y, z]));
         let (mut sum, mut weight) = (0.0, 0.0);
         for z in rows(nz) {
             for y in rows(ny) {

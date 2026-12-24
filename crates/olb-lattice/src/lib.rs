@@ -71,6 +71,12 @@ pub trait PostStreamOperator<R: Float, D: Descriptor>: Send + Sync {
     fn rank(&self) -> u8 {
         0
     }
+    /// Whether [`SuperLattice::initialize`] applies the operator to the initial state. `false`
+    /// for an operator that stands for something upstream does between collision and
+    /// streaming: before the first step there was no collision.
+    fn at_start(&self) -> bool {
+        true
+    }
     /// Offsets the operator reads, besides the cell itself. They drive the halo exchange.
     fn reads(&self) -> Vec<[i32; 3]>;
     /// New populations of the cell.

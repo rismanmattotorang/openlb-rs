@@ -418,12 +418,31 @@ impl<R: Float, D: Descriptor> SuperLattice<R, D> {
     ///
     /// Upstream: BlockLattice::initialize in src/core/blockLattice.hh @ 11b5b76e
     pub fn initialize(&mut self) {
+        // operators that do not act on the initial state step aside
+        let mut held = Vec::new();
+        for b in &mut self.blocks {
+            let (stay, wait) =
+                (std::mem::take(&mut b.operators).into_iter()).partition(|o| o.op.at_start());
+            b.operators = stay;
+            held.push(wait);
+        }
+        let waiting = held.iter().any(|w: &Vec<_>| !w.is_empty());
+        if waiting {
+            self.plan = None;
+        }
         let plan = match self.plan.take() {
             Some(p) => p,
             None => self.build_plan(),
         };
         self.post_stream(&plan);
-        self.plan = Some(plan);
+        if !waiting {
+            self.plan = Some(plan);
+            return;
+        }
+        for (b, wait) in self.blocks.iter_mut().zip(held) {
+            b.operators.extend(wait);
+            b.operators.sort_by_key(|o| (o.op.level(), o.op.rank()));
+        }
     }
 
     /// Block and cell of a position, wherever the block is stored.

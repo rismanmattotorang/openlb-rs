@@ -57,13 +57,18 @@ struct Setup {
   std::function<void(SuperLattice<T, HEAT>&, SuperGeometry<T, DIM>&)> thermal;
   /// Absent: the velocity field is prescribed and does not change
   std::function<void(SuperLattice<T, NS>&, SuperGeometry<T, DIM>&)> flow;
+  /// The hash covers the cells of material 1 only. Upstream's outflow leaves zeros of either
+  /// sign in the populations of its boundary cells that nothing reads.
+  bool fluidOnly = false;
 };
 
 template <typename D>
-void dump(Golden& g, const char* step, const char* cells, int iT, bool full, BlockLattice<T, D>& bl) {
+void dump(Golden& g, const char* step, const char* cells, int iT, bool full, BlockLattice<T, D>& bl,
+          BlockGeometry<T, DIM>* fluid = nullptr) {
   constexpr int q = D::q;
   Hash h;
   bl.forCoreSpatialLocations([&](LatticeR<DIM> l) {
+    if (fluid && fluid->get(l) != 1) return;
     auto cell = bl.get(l);
     for (int i = 0; i < q; ++i) h.add(cell[i]);
   });
@@ -155,7 +160,8 @@ void run(const std::string& dir, const Setup& s) {
   coupling.template setParameter<NavierStokesAdvectionDiffusionCoupling::FORCE_PREFACTOR>(
       Vector<T, DIM>(buoyancy));
 
-  dump(g, "heat", "h", 0, false, bh);
+  BlockGeometry<T, DIM>* fluid = s.fluidOnly ? &block : nullptr;
+  dump(g, "heat", "h", 0, false, bh, fluid);
   if (s.flow) dump(g, "flow", "f", 0, false, bf);
   for (int iT = 1; iT <= steps; ++iT) {
     const bool full = iT == 1 || iT == steps;
@@ -169,7 +175,7 @@ void run(const std::string& dir, const Setup& s) {
       coupling.apply();
       dump(g, "flow", "f", iT, full, bf);
     }
-    dump(g, "heat", "h", iT, full, bh);
+    dump(g, "heat", "h", iT, full, bh, fluid);
     auto& st = heat.getStatistics();
     g.key("stat").i(iT).r(st.getAverageRho()).r(st.getAverageEnergy()).r(st.getMaxU()).end();
   }
@@ -218,5 +224,20 @@ int main(int argc, char** argv) {
               boundary::set<boundary::BounceBack>(l, g.getMaterialIndicator(4));
               boundary::set<boundary::LocalVelocity>(l, g.getMaterialIndicator({2, 3}));
             }});
+#if ORACLE_DIM == 3
+  // A fixed temperature at x = 0, an outflow at x = nx, insulated walls around
+  auto duct = [=](int x, int y, int z) {
+    if (y == 0 || y == ny || z == 0 || z == nz) return 4;
+    return x == 0 ? 2 : x == nx ? 3 : 1;
+  };
+  run(dir, {"outflow", duct,
+            [](SuperLattice<T, HEAT>& l, SuperGeometry<T, DIM>& g) {
+              dynamics::set<Bgk>(l, g.getMaterialIndicator({1, 2}));
+              boundary::set<boundary::BounceBack>(l, g.getMaterialIndicator(4));
+              boundary::set<boundary::AdvectionDiffusionDirichlet>(l, g.getMaterialIndicator(2));
+              setZeroGradientBoundary<T, HEAT>(l, g.getMaterialIndicator(3));
+            },
+            nullptr, true});
+#endif
   return 0;
 }

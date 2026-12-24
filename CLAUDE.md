@@ -84,6 +84,7 @@ Phases 0 to 5 are implemented. Phases 6 and 7 are implemented except for what `S
 - A prediction enters a run only through `Options::start` (projection, then trial); never write one into a lattice directly. Model files are safetensors and carry no code.
 - `olb-serve` owns the runs. Studio, `olb-tui` and `olb-agent` are clients of it; a new function goes into the server first. An agent tool must never accept a path or a command.
 - Models that need neighbours (two-phase flow) measure `ScalarField`s after the step and set forces; `ShanChen` and `FreeEnergy` in `olb-couplings` show the pattern. Bodies go in through `Bodies::apply` before the step, with the kernel `Homogenised`, whose "density" field is the porosity.
+- Heat in case files is carried by the mass flux (`Boussinesq::apply_with_mass_flux`, F46); `apply` is upstream's form and only for replays. An operator that stands for something upstream does before streaming returns `at_start() == false` (F47).
 - Do not make `SuperLattice` generic over the collision model again: compile time grows with every model (F14).
 
 ## Related systems

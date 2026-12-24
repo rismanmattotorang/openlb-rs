@@ -219,6 +219,7 @@ impl Case {
             bodies: Vec::new(),
             fluids: None,
             wall_shear: None,
+            wall_shear_beside: None,
             elapsed,
             mlups: cells as f64 * done as f64 / elapsed.as_secs_f64().max(1e-9) / 1e6,
             files,

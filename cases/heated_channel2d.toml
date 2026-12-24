@@ -1,0 +1,51 @@
+# Warm fluid enters a channel between two cooler plates (the Graetz problem for plates).
+# Far from the inlet the temperature difference to the plates falls as exp(-b x) with
+# b H = 0.29891 at Pe = 2 U H / a = 50. For Pe -> infinity, b H Pe / 2 is the Nusselt number 7.5407.
+# Measured here: 0.2968.
+#
+# Reference: R. K. Shah and A. L. London, Laminar Flow Forced Convection in Ducts (1978), ch. VI.
+name = "heated_channel2d"
+description = "Heat transfer to the plates of a channel, Pe = 50"
+lattice = "D2Q9"
+
+[physics]
+length = 1.0          # distance of the plates H, m
+velocity = 1.5        # in the middle; the mean is 1 m/s
+viscosity = 0.1666666667
+
+[heat]
+diffusivity = 0.04
+initial = 300.0
+collision = "trt"
+
+[[heat.wall]]
+face = "y-"
+temperature = 300.0
+
+[[heat.wall]]
+face = "y+"
+temperature = 300.0
+
+[numerics]
+resolution = 20
+relaxation_time = 0.6   # slow in lattice units: the density falls by 0.5 % along the channel
+collision = "bgk"
+
+[domain]
+size = [8.0, 1.0]
+walls = "interpolated"
+
+[[opening]]
+face = "x-"
+velocity = [1.5, 0.0, 0.0]
+profile = "parabolic"
+temperature = 310.0
+
+[[opening]]
+face = "x+"
+pressure = 0.0
+
+[run]
+max_time = 60.0
+interval = 1.0
+residual = 1e-9

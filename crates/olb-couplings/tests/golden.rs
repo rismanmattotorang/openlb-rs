@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! T1: transport of heat, its walls and its coupling with a flow equal OpenLB SISD bitwise.
-use olb_boundary::{Boundary, set_boundary, set_bulk, set_fixed_value};
+use olb_boundary::{Boundary, set_boundary, set_bulk, set_fixed_value, set_outflow};
 use olb_cell::{LocalCell, Params};
 use olb_core::units::Length;
 use olb_couplings::Boussinesq;
@@ -322,5 +322,89 @@ fn advection_and_diffusion_of_second_order() {
             );
             assert!((1.8..2.6).contains(&order), "{model:?} {dim}: {order}");
         }
+    }
+}
+
+/// A duct with a fixed temperature at one end and upstream's outflow at the other. The cells
+/// of the fluid equal OpenLB bitwise. In the cells of the outflow upstream leaves zeros of
+/// either sign, which depend on the order of its sweep and which nothing reads: there the
+/// comparison is one of numbers.
+#[test]
+fn outflow_of_heat() {
+    let unit = "thermal/d3q7/outflow";
+    let g = Golden::load(unit);
+    let build = |parts, order| {
+        let size = std::array::from_fn(|d| g.one("size").int(d) as usize);
+        let grid = CuboidDecomposition::new(3, Point::default(), Length::new(1.0), size)
+            .unwrap()
+            .split(parts)
+            .unwrap();
+        let material = g.one("material").ints();
+        let mut it = material.iter();
+        let geometry = SuperGeometry::from_fn(grid, |_| *it.next().unwrap() as u16);
+        let u = |r| [1, 2, 3].map(|k| -0.05 + 0.1 * at(r, k));
+        let temperature = |r| 0.5 + at(r, 7);
+        let p = Params::new(g.one("omega").real(1));
+        let kernel = Box::new(Transport::Bgk);
+        let mut heat =
+            SuperLattice::<f64, D3Q7>::with_kernel(kernel, geometry.grid().into(), p).unwrap();
+        heat.order = order;
+        heat.set_dynamics(|r| match geometry.get(r) {
+            1 => Some(DynamicsId::BULK),
+            4 => Some(DynamicsId::BOUNCE_BACK),
+            _ => None,
+        });
+        set_fixed_value(&mut heat, &geometry, 2).unwrap();
+        set_outflow(&mut heat, &geometry, 3).unwrap();
+        heat.define_velocity(|r| Some(u(r)));
+        heat.define_density(|r| (geometry.get(r) > 1).then(|| temperature(r)));
+        heat.define_populations(|r| first_order_all::<f64, D3Q7>(temperature(r), &u(r)));
+        heat.initialize();
+        (heat, geometry)
+    };
+    let fluid = |l: &SuperLattice<f64, D3Q7>, geometry: &SuperGeometry| {
+        let mut h = Hash::default();
+        for r in l.spec().iter().filter(|&r| geometry.get(r) == 1) {
+            let pops = l.populations(r).unwrap();
+            pops.as_ref().iter().for_each(|&v| h.add(v));
+        }
+        h.0
+    };
+    let (mut heat, geometry) = build([1; 3], Order::Upstream);
+    let mut cells = g.all("h");
+    let mut stats = g.all("stat");
+    let last = g.all("heat").count() as i64 - 1;
+    assert_eq!(last, 20);
+    for line in g.all("heat") {
+        let step = line.int(0);
+        if step > 0 {
+            heat.step_with_statistics();
+            let (s, want) = (heat.statistics(), stats.next().unwrap());
+            let want = [want.real(1), want.real(2), want.real(3)];
+            let got = [s.average_rho, s.average_energy, s.max_u];
+            assert_bits(&format!("{unit} statistics {step}"), &got, &want);
+        }
+        if step == 1 || step == last {
+            for r in heat.spec().iter() {
+                let what = format!("{unit} step {step} cell {r:?}");
+                let pops = heat.populations(r).unwrap();
+                let want = cells.next().unwrap().reals();
+                if geometry.get(r) == 1 {
+                    assert_bits(&what, pops.as_ref(), &want);
+                } else {
+                    assert_eq!(pops.as_ref(), &want[..], "{what}");
+                }
+            }
+        }
+        assert_eq!(fluid(&heat, &geometry), line.bits(1), "{unit}: step {step}");
+    }
+    let run = |parts| {
+        let (mut l, geometry) = build(parts, Order::Deterministic);
+        (0..12).for_each(|_| l.step_with_statistics());
+        (fluid(&l, &geometry), l.statistics())
+    };
+    let one = run([1; 3]);
+    for parts in [[2, 1, 1], [2, 2, 2]] {
+        assert_eq!(run(parts), one, "{unit} on {parts:?} blocks");
     }
 }

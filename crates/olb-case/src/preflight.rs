@@ -751,6 +751,11 @@ impl Case {
             if o.method == Method::BounceBack {
                 return invalid(format!("opening {k}: method must be interpolated or local"));
             }
+            if o.temperature.is_some() && self.heat.is_none() {
+                return invalid(format!(
+                    "opening {k}: a temperature needs the section [heat]"
+                ));
+            }
             match (o.velocity, o.pressure) {
                 (Some(v), None) if finite(&v) && (dim == 3 || v[2] == 0.0) => {}
                 (None, Some(p)) if p.is_finite() && o.profile == Profile::Uniform => {}

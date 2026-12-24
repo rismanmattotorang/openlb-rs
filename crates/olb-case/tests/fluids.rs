@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 const BLOOD: &str = include_str!("../../../cases/blood_channel2d.toml");
 const CREAM: &str = include_str!("../../../cases/cream_pipe3d.toml");
 const HEATED: &str = include_str!("../../../cases/natural_convection2d.toml");
+const CHANNEL: &str = include_str!("../../../cases/heated_channel2d.toml");
 
 fn run(text: &str, resolution: usize) -> Report {
     let case = Case::from_toml(text).unwrap().with_resolution(resolution);
@@ -169,6 +170,68 @@ fn heat_around_an_insulated_block() {
         at(4, 8),
         at(4, 14)
     );
+}
+
+/// Heat with openings: warm fluid between two cooler plates. Behind the thermal entry the
+/// difference to the plates falls as exp(−b x), with b H = 0.29891 at Pe = 50 (the lowest
+/// eigenvalue of the Graetz problem with conduction along the channel). The outflow must not
+/// disturb that up to a few cells before it.
+#[test]
+#[ignore = "physics"]
+fn heat_leaves_through_an_opening() {
+    let text = CHANNEL.replace("interval = 1.0", "interval = 1.0\nseries = true");
+    let dir = Dir::new("heated_channel");
+    let options = Options {
+        output: Some(dir.join("out")),
+        ..Default::default()
+    };
+    let report = Case::from_toml(&text).unwrap().run(&options, &mut |_| {});
+    let report = report.unwrap();
+    println!("{} steps, residual {:e}", report.steps, report.residual);
+    assert!(report.converged);
+    let series = dir.join("out/heated_channel2d.zarr/temperature/c");
+    let n = std::fs::read_dir(&series).unwrap().count();
+    // the file holds pieces of 64 cells along x; the last one is filled up
+    let mut kelvin = Vec::new();
+    for piece in 0..3 {
+        let t = std::fs::read(series.join(format!("{}/{piece}/0/0", n - 1))).unwrap();
+        kelvin.extend((t.as_chunks::<4>().0.iter()).map(|b| f32::from_le_bytes(*b)));
+    }
+    kelvin.truncate(161 * 21);
+    assert_eq!(kelvin.len(), 161 * 21);
+    // mean over the section, weighted with the parabola of the flow
+    let bulk = |x: usize| {
+        let part = |y: usize| (y * (20 - y)) as f64;
+        let sum: f64 = (0..21)
+            .map(|y| part(y) * (f64::from(kelvin[x * 21 + y]) - 300.0))
+            .sum();
+        sum / (0..21).map(part).sum::<f64>()
+    };
+    for x in (0..=160).step_by(20) {
+        println!("x = {} H: {:.4} K above the plates", x / 20, bulk(x));
+    }
+    let rate = |from: usize, to: usize| (bulk(from) / bulk(to)).ln() / ((to - from) as f64 / 20.0);
+    let (inner, last) = (rate(80, 140), rate(140, 158));
+    println!("b H = {inner:.5} between 4 H and 7 H, {last:.5} before the outflow; exact 0.29891");
+    assert!((inner / 0.29891 - 1.0).abs() < 0.02, "{inner}");
+    assert!((last / 0.29891 - 1.0).abs() < 0.03, "{last}");
+    // the cells of the outflow show the temperature of the fluid before them
+    assert_eq!(kelvin[160 * 21 + 10], kelvin[159 * 21 + 10]);
+}
+
+/// What heat needs from openings.
+#[test]
+fn heat_and_openings() {
+    let (start, rest) = CHANNEL.split_once("[heat]").unwrap();
+    let no_heat = format!(
+        "{start}[numerics]{}",
+        rest.split_once("[numerics]").unwrap().1
+    );
+    let e = Case::from_toml(&no_heat).unwrap().check().unwrap_err();
+    assert!(e.to_string().contains("needs the section [heat]"), "{e}");
+    let without = CHANNEL.replace("temperature = 310.0\n", "");
+    let e = Case::from_toml(&without).unwrap().check().unwrap_err();
+    assert!(e.to_string().contains("needs a temperature"), "{e}");
 }
 
 /// A law that the lattice cannot follow must not turn into another fluid in silence.
